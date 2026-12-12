@@ -67,7 +67,7 @@ tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "net", "t
 # ExternalNavigatorBackend has. Feature set mirrors
 # ruffle_frontend_utils' reqwest configuration so the locked dependency
 # graph does not change.
-reqwest = { version = "0.13.5", features = [
+reqwest = { version = "0.13.5", default-features = false, features = [
     "socks",
     "cookies",
     "charset",

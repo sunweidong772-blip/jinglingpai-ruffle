@@ -406,9 +406,44 @@ enum FetchFailure {
     /// Worth another attempt (connect/read stall/truncation/429/5xx).
     Retryable(String),
     /// Deterministic failure; surface immediately.
-    Fatal(ErrorResponse),
+    Fatal(FetchErr),
     /// Conditional revalidation got 304: keep serving the cache.
     NotModified,
+}
+
+/// `Send` mirror of `ErrorResponse` (whose `Error` holds a
+/// non-`Send` bitmap handle) for crossing the tokio task boundary;
+/// converted back by the caller.
+enum FetchErr {
+    Message { url: String, msg: String },
+    HttpNotOk {
+        url: String,
+        msg: String,
+        status: u16,
+        redirected: bool,
+        content_length: u64,
+    },
+}
+
+impl FetchErr {
+    fn into_error_response(self) -> ErrorResponse {
+        match self {
+            FetchErr::Message { url, msg } => ErrorResponse {
+                url,
+                error: Error::FetchError(msg),
+            },
+            FetchErr::HttpNotOk {
+                url,
+                msg,
+                status,
+                redirected,
+                content_length,
+            } => ErrorResponse {
+                url,
+                error: Error::HttpNotOk(msg, status, redirected, content_length),
+            },
+        }
+    }
 }
 
 struct FetchContext {
@@ -523,14 +558,12 @@ impl FetchContext {
                 "{method_name} {redacted} attempt={attempt_no} status={status} ms={} result=error kind=http",
                 started.elapsed().as_millis()
             ));
-            return Err(FetchFailure::Fatal(ErrorResponse {
+            return Err(FetchFailure::Fatal(FetchErr::HttpNotOk {
                 url: final_url,
-                error: Error::HttpNotOk(
-                    format!("Got {}", response.status()),
-                    status,
-                    redirected,
-                    content_length.unwrap_or_default(),
-                ),
+                msg: format!("Got {}", response.status()),
+                status,
+                redirected,
+                content_length: content_length.unwrap_or_default(),
             }));
         }
 
@@ -586,12 +619,9 @@ impl FetchContext {
                 Ok(Ok(Some(chunk))) => {
                     bytes.extend_from_slice(&chunk);
                     if bytes.len() > HARD_CAP {
-                        return Err(FetchFailure::Fatal(ErrorResponse {
+                        return Err(FetchFailure::Fatal(FetchErr::Message {
                             url: final_url,
-                            error: Error::FetchError(format!(
-                                "response body exceeds {} bytes",
-                                HARD_CAP
-                            )),
+                            msg: format!("response body exceeds {} bytes", HARD_CAP),
                         }));
                     }
                 }
@@ -666,11 +696,9 @@ impl FetchContext {
                 Err(other) => return Err(other),
             }
         }
-        Err(FetchFailure::Fatal(ErrorResponse {
+        Err(FetchFailure::Fatal(FetchErr::Message {
             url: url.to_string(),
-            error: Error::FetchError(format!(
-                "fetch failed after {max_attempts} attempts: {last_err}"
-            )),
+            msg: format!("fetch failed after {max_attempts} attempts: {last_err}"),
         }))
     }
 
@@ -680,7 +708,7 @@ impl FetchContext {
         method: NavigationMethod,
         headers: IndexMap<String, String>,
         body: Option<(Vec<u8>, String)>,
-    ) -> Result<FetchOutcome, ErrorResponse> {
+    ) -> Result<FetchOutcome, FetchErr> {
         let cacheable = method == NavigationMethod::Get && is_cacheable(&url);
         if !cacheable {
             let downloaded = self
@@ -688,13 +716,13 @@ impl FetchContext {
                 .await
                 .map_err(|f| match f {
                     FetchFailure::Fatal(e) => e,
-                    FetchFailure::Retryable(msg) => ErrorResponse {
+                    FetchFailure::Retryable(msg) => FetchErr::Message {
                         url: url.to_string(),
-                        error: Error::FetchError(msg),
+                        msg,
                     },
-                    FetchFailure::NotModified => ErrorResponse {
+                    FetchFailure::NotModified => FetchErr::Message {
                         url: url.to_string(),
-                        error: Error::FetchError("unexpected 304".into()),
+                        msg: "unexpected 304".into(),
                     },
                 })?;
             return Ok(self.into_response(downloaded));
@@ -764,13 +792,13 @@ impl FetchContext {
             .await
             .map_err(|f| match f {
                 FetchFailure::Fatal(e) => e,
-                FetchFailure::Retryable(msg) => ErrorResponse {
+                FetchFailure::Retryable(msg) => FetchErr::Message {
                     url: url.to_string(),
-                    error: Error::FetchError(msg),
+                    msg,
                 },
-                FetchFailure::NotModified => ErrorResponse {
+                FetchFailure::NotModified => FetchErr::Message {
                     url: url.to_string(),
-                    error: Error::FetchError("unexpected 304".into()),
+                    msg: "unexpected 304".into(),
                 },
             })?;
         Ok(self.store_and_respond(&key, &url, downloaded))
@@ -1164,7 +1192,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                         let _ = sender.send(result);
                     });
                     match receiver.await {
-                        Ok(result) => result.map(|outcome| outcome.into_boxed()),
+                        Ok(result) => result
+                            .map(|outcome| outcome.into_boxed())
+                            .map_err(|e| e.into_error_response()),
                         Err(_) => Err(ErrorResponse {
                             url: String::new(),
                             error: Error::FetchError("fetch task dropped".into()),

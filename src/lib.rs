@@ -3,6 +3,7 @@ mod custom_event;
 mod java;
 mod keycodes;
 mod navigator;
+mod sha256;
 mod trace;
 
 use custom_event::RuffleEvent;
@@ -45,12 +46,9 @@ use ruffle_core::{
 };
 use ruffle_frontend_utils::backends::storage::DiskStorageBackend;
 use ruffle_frontend_utils::content::PlayingContent;
-use ruffle_frontend_utils::{
-    backends::navigator::{ExternalNavigatorBackend, FutureSpawner},
-    content::ContentDescriptor,
-};
+use ruffle_frontend_utils::{backends::navigator::FutureSpawner, content::ContentDescriptor};
 
-use crate::navigator::AndroidNavigatorInterface;
+use crate::navigator::{AndroidNavigatorInterface, CachingNavigatorBackend};
 use crate::trace::FileLogBackend;
 use java::JavaInterface;
 use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::SwapChainTarget};
@@ -367,29 +365,34 @@ async fn run(app: AndroidApp) {
                                     player_id,
                                 };
 
-                                let navigator = ExternalNavigatorBackend::new(
+                                // Jinglingpai v6: our own navigator backend
+                                // with a persistent HTTP cache, timeouts,
+                                // retries and fetch logging (the upstream
+                                // backend had none of these; one stalled
+                                // file on the game's slow resource chain
+                                // hung loading forever, and every restart
+                                // re-downloaded everything). It also never
+                                // upgrades http to https: jl.61.com is an
+                                // http-only game host, and the upstream
+                                // upgrade rewrote every fetch to
+                                // https://jl.61.com/... where it failed
+                                // silently (v1 white / v2 black screen).
+                                // Cache and fetch log live next to
+                                // trace.log in the app-specific external
+                                // files dir (no root needed to inspect).
+                                let shell_dir = trace_output
+                                    .as_deref()
+                                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                                    .unwrap_or_else(|| android_storage_dir.clone());
+                                let navigator = CachingNavigatorBackend::new(
                                     movie_url.clone(),
                                     referer,
-                                    None,
                                     future_spawner,
-                                    None,
-                                    // Jinglingpai fix: do NOT upgrade http to
-                                    // https. jl.61.com is an http-only game
-                                    // host; with upgrade enabled every
-                                    // resource fetch was rewritten to
-                                    // https://jl.61.com/... and failed
-                                    // silently — the likely root cause of
-                                    // the v1 white screen and v2 black
-                                    // screen (root movie arrived, its whole
-                                    // load chain did not). Desktop Ruffle
-                                    // defaults this off (--upgrade-to-https
-                                    // is opt-in); the Android shell had it
-                                    // hardcoded on.
-                                    false,
-                                    Default::default(),
                                     ruffle_core::backend::navigator::SocketMode::Allow,
                                     Rc::new(PlayingContent::DirectFile(ContentDescriptor::new_remote(movie_url))),
                                     AndroidNavigatorInterface,
+                                    shell_dir.join("http-cache"),
+                                    shell_dir.join("fetch.log"),
                                 );
 
                                 playerbox = Some(ActivePlayer {

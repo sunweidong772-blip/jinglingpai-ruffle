@@ -8,6 +8,19 @@
 // real game (Client.swf) the same way the web page does, passing
 // sign/sid through as flashvars on the game URL.
 //
+// v6: before handing over to the game, the host pre-downloads the
+// known startup resource set (about 8 MB: manifests, launcher, core
+// DLLs, data/task packs) through the shell's navigator, which stores
+// them in a persistent on-device HTTP cache with timeouts and
+// retries. The game's own serial load chain then reads from cache
+// instead of stalling on the slow official site file by file (v5
+// hung at the game's 9/11 loading screen). Pre-download shows real
+// progress, runs 5 files in parallel, retries a failed file once,
+// then skips it -- it can never block entry for good: a skip button
+// and a watchdog both hand over to the game regardless. Resources
+// are fetched from the official site at runtime into the cache;
+// nothing game-related ships in the APK.
+//
 // Every step is trace()d (the shell writes trace.log to the app's
 // external files dir) and recorded for an on-stage diagnostic overlay.
 // The overlay NEVER shows on its own -- not at startup, not on error;
@@ -48,11 +61,14 @@ import flash.events.MouseEvent;
 import flash.events.ProgressEvent;
 import flash.events.SecurityErrorEvent;
 import flash.events.UncaughtErrorEvent;
+import flash.net.URLLoader;
+import flash.net.URLLoaderDataFormat;
 import flash.net.URLRequest;
 import flash.system.ApplicationDomain;
 import flash.system.LoaderContext;
 import flash.text.TextField;
 import flash.text.TextFormat;
+import flash.text.TextFormatAlign;
 
 class Host extends Sprite {
     static inline var DEFAULT_GAME_URL = "http://jl.61.com/Client.swf";
@@ -62,6 +78,12 @@ class Host extends Sprite {
     static inline var LINE_H = 20;
     static inline var MAX_LINES = 15;
     static inline var MAX_LINE_CHARS = 92;
+
+    // Pre-download tuning.
+    static inline var PRELOAD_CONCURRENCY = 5;
+    static inline var PRELOAD_WATCHDOG_MS = 240000;
+    static inline var BAR_W = 620;
+    static inline var BAR_H = 18;
 
     var startTime:Int;
     var lines:Array<String> = [];
@@ -76,6 +98,31 @@ class Host extends Sprite {
     var pressStartTime:Int = -1;
     var pressToggled:Bool = false;
     static inline var LONG_PRESS_MS = 1200;
+
+    // Pre-download state.
+    var gameUrl:String;
+    var baseOrigin:String;
+    var preloadPanel:Sprite;
+    var preloadTitle:TextField;
+    var preloadStatus:TextField;
+    var preloadFile:TextField;
+    var preloadSkip:TextField;
+    var barFill:Shape;
+    var preloadQueue:Array<String> = [];
+    var preloadTotal:Int = 0;
+    var preloadDone:Int = 0;
+    var preloadFailed:Int = 0;
+    var preloadActive:Int = 0;
+    var preloadFinished:Bool = false;
+    var preloadStartTime:Int = 0;
+    var bytesDone:Float = 0;
+    var bytesTotalEst:Float = 0;
+    var activeBytes:Map<String, Float> = new Map();
+    var activeTotals:Map<String, Float> = new Map();
+    var retried:Map<String, Bool> = new Map();
+    var manifestPending:Int = 0;
+    var blitzText:String = null;
+    var versionText:String = null;
 
     static function main() {
         // Route trace() to the AS3 global trace (shell trace.log file)
@@ -105,6 +152,8 @@ class Host extends Sprite {
         gameLayer = new Sprite();
         addChild(gameLayer);
 
+        buildPreloadPanel();
+
         overlayBg = new Shape();
         addChild(overlayBg);
 
@@ -129,13 +178,71 @@ class Host extends Sprite {
             addChild(field);
         }
 
-        log("host start (jinglingpai shell 1.4-jlp)");
+        log("host start (jinglingpai shell 1.5-jlp)");
 
         if (stage != null) {
             begin();
         } else {
             addEventListener(Event.ADDED_TO_STAGE, function(_) begin());
         }
+    }
+
+    function makeField(x:Float, y:Float, w:Float, size:Int, color:Int,
+                       align:String):TextField {
+        var field = new TextField();
+        field.x = x;
+        field.y = y;
+        field.width = w;
+        field.height = size + 12;
+        field.multiline = false;
+        field.wordWrap = false;
+        field.selectable = false;
+        field.mouseEnabled = false;
+        var format = new TextFormat("_sans", size, color);
+        format.align = switch (align) {
+            case "center": TextFormatAlign.CENTER;
+            case "right": TextFormatAlign.RIGHT;
+            default: TextFormatAlign.LEFT;
+        };
+        field.defaultTextFormat = format;
+        return field;
+    }
+
+    function buildPreloadPanel() {
+        preloadPanel = new Sprite();
+        var cx = STAGE_W / 2;
+        var top = 250.0;
+
+        preloadTitle = makeField(cx - BAR_W / 2, top, BAR_W, 26, 0xFFFFFF, "center");
+        preloadTitle.text = "正在准备游戏资源";
+        preloadPanel.addChild(preloadTitle);
+
+        var barBg = new Shape();
+        barBg.graphics.beginFill(0x2A3440);
+        barBg.graphics.drawRoundRect(cx - BAR_W / 2, top + 52, BAR_W, BAR_H, 8, 8);
+        barBg.graphics.endFill();
+        preloadPanel.addChild(barBg);
+
+        barFill = new Shape();
+        preloadPanel.addChild(barFill);
+
+        preloadStatus = makeField(cx - BAR_W / 2, top + 82, BAR_W, 18, 0xC8D4E0, "center");
+        preloadPanel.addChild(preloadStatus);
+
+        preloadFile = makeField(cx - BAR_W / 2, top + 112, BAR_W, 14, 0x7E8FA3, "center");
+        preloadPanel.addChild(preloadFile);
+
+        preloadSkip = makeField(cx + BAR_W / 2 - 120, top + 150, 120, 16, 0x9FB4CC, "right");
+        preloadSkip.text = "跳过 >>";
+        preloadSkip.mouseEnabled = true;
+        preloadSkip.addEventListener(MouseEvent.CLICK, function(_) {
+            log("preload skipped by user");
+            finishPreload();
+        });
+        preloadPanel.addChild(preloadSkip);
+
+        preloadPanel.visible = false;
+        addChild(preloadPanel);
     }
 
     function begin() {
@@ -162,7 +269,7 @@ class Host extends Sprite {
         // Optional override, used only for local mirror testing; the
         // shell never sets it, so on-device this is always the default.
         var gameOverride:String = params != null ? Reflect.field(params, "game") : null;
-        var gameUrl = (gameOverride != null && gameOverride != "") ? gameOverride : DEFAULT_GAME_URL;
+        gameUrl = (gameOverride != null && gameOverride != "") ? gameOverride : DEFAULT_GAME_URL;
 
         var query:Array<String> = [];
         if (sign != null && sign != "") query.push("sign=" + StringTools.urlEncode(sign));
@@ -174,6 +281,256 @@ class Host extends Sprite {
         info.uncaughtErrorEvents.addEventListener(
             UncaughtErrorEvent.UNCAUGHT_ERROR, onUncaughtError);
 
+        // Origin (scheme://host/) that startup resources hang off.
+        baseOrigin = originOf(gameUrl);
+        startPreload();
+    }
+
+    function originOf(url:String):String {
+        var schemeEnd = url.indexOf("://");
+        if (schemeEnd < 0) return "http://jl.61.com/";
+        var pathStart = url.indexOf("/", schemeEnd + 3);
+        if (pathStart < 0) return url + "/";
+        return url.substr(0, pathStart + 1);
+    }
+
+    // ---- Pre-download of the startup resource set -------------------
+
+    function startPreload() {
+        preloadStartTime = flash.Lib.getTimer();
+        preloadPanel.visible = true;
+        preloadStatus.text = "正在读取资源清单...";
+        log("preload: fetching manifests from " + baseOrigin);
+        // Phase A: the two manifests that decide the rest of the list.
+        // Both go through the shell cache like everything else; on a
+        // warm cache this returns almost instantly.
+        manifestPending = 2;
+        fetchText(baseOrigin + "config/blitz.xml", function(text) {
+            blitzText = text;
+            manifestArrived();
+        });
+        fetchText(baseOrigin + "version/zzz_config.txt", function(text) {
+            versionText = text;
+            manifestArrived();
+        });
+    }
+
+    function fetchText(url:String, done:String->Void) {
+        var loader = new URLLoader();
+        loader.dataFormat = URLLoaderDataFormat.TEXT;
+        var finished = false;
+        var finish = function(text:String) {
+            if (finished) return;
+            finished = true;
+            done(text);
+        };
+        loader.addEventListener(Event.COMPLETE, function(_) {
+            finish(loader.data != null ? Std.string(loader.data) : null);
+        });
+        loader.addEventListener(IOErrorEvent.IO_ERROR, function(e:IOErrorEvent) {
+            log("preload manifest failed: " + url + " (" + e.text + ")");
+            finish(null);
+        });
+        loader.addEventListener(SecurityErrorEvent.SECURITY_ERROR,
+            function(e:SecurityErrorEvent) {
+                log("preload manifest security error: " + url);
+                finish(null);
+            });
+        try {
+            loader.load(new URLRequest(url));
+        } catch (e:Dynamic) {
+            finish(null);
+        }
+    }
+
+    function manifestArrived() {
+        if (preloadFinished) return;
+        manifestPending--;
+        if (manifestPending > 0) return;
+        buildPreloadList();
+        preloadTotal = preloadQueue.length;
+        bytesTotalEst = 0;
+        for (path in preloadQueue) bytesTotalEst += estimateSize(path);
+        log("preload: " + preloadTotal + " files, about " +
+            mb(bytesTotalEst) + " MB");
+        updatePreloadUi();
+        pumpPreload();
+    }
+
+    function buildPreloadList() {
+        var seen = new Map<String, Bool>();
+        var list:Array<String> = [];
+        var add = function(path:String) {
+            if (path == null || path == "" || seen.exists(path)) return;
+            seen.set(path, true);
+            list.push(path);
+        };
+        // Manifests first (already fetched above; cache hits), then
+        // the entry SWF and the known startup set.
+        add("config/blitz.xml");
+        add("version/zzz_config.txt");
+        if (versionText != null) {
+            var v = StringTools.trim(versionText);
+            if (v != "") add("version/version" + v + ".swf");
+        }
+        add("config/server.xml");
+        add("Client.swf");
+        add("resource/start.swf");
+        add("resource/banner.swf");
+        add("dll/logo.swf");
+        // DLLs and packs named by blitz.xml (dll/launcher/battledll
+        // items). The ~80 configall XMLs are deliberately left to
+        // on-demand caching; they are not needed to reach login.
+        if (blitzText != null) {
+            var re = ~/path="([^"]+)"/g;
+            var rest = blitzText;
+            while (re.match(rest)) {
+                var path = re.matched(1);
+                if (StringTools.startsWith(path, "dll/")) {
+                    add(path);
+                } else if (path == "data.bin" || path == "task.bin") {
+                    // blitz.xml names the packs bare; the site serves
+                    // them under resource/. Fetch both spellings --
+                    // whichever the game asks for will be cached, the
+                    // other is skipped on failure.
+                    add("resource/" + path);
+                    add(path);
+                }
+                rest = re.matchedRight();
+            }
+        } else {
+            // Manifest unavailable: fall back to the known set.
+            for (path in [
+                "dll/TaomeeCoreDLL.swf", "dll/ClientCoreDLL.swf",
+                "dll/ClientAppDLL.swf", "dll/ClientNetDLL.swf",
+                "dll/ClientLauncher.swf", "dll/ClientBattleDLL.swf",
+                "resource/data.bin", "resource/task.bin"
+            ]) add(path);
+        }
+        preloadQueue = list;
+    }
+
+    function estimateSize(path:String):Float {
+        // Measured on the official site 2026-12-12; only used for the
+        // progress denominator until real totals arrive.
+        return switch (path) {
+            case "Client.swf": 28296;
+            case "config/blitz.xml": 14973;
+            case "version/zzz_config.txt": 10;
+            case "config/server.xml": 452;
+            case "resource/start.swf": 859266;
+            case "resource/banner.swf": 191962;
+            case "dll/ClientLauncher.swf": 260832;
+            case "dll/ClientAppDLL.swf": 1451415;
+            case "dll/ClientNetDLL.swf": 708878;
+            case "dll/ClientBattleDLL.swf": 2377730;
+            case "resource/data.bin": 1271393;
+            case "resource/task.bin": 482275;
+            default: 300000;
+        }
+    }
+
+    function pumpPreload() {
+        if (preloadFinished) return;
+        while (preloadActive < PRELOAD_CONCURRENCY && preloadQueue.length > 0) {
+            var path = preloadQueue.shift();
+            preloadActive++;
+            preloadOne(path);
+        }
+        if (preloadActive == 0 && preloadQueue.length == 0) {
+            finishPreload();
+        }
+    }
+
+    function preloadOne(path:String) {
+        var url = baseOrigin + path;
+        var loader = new URLLoader();
+        loader.dataFormat = URLLoaderDataFormat.BINARY;
+        activeBytes.set(path, 0);
+        var settled = false;
+        var settle = function(ok:Bool, size:Float) {
+            if (settled || preloadFinished) return;
+            settled = true;
+            preloadActive--;
+            activeBytes.remove(path);
+            activeTotals.remove(path);
+            if (ok) {
+                preloadDone++;
+                bytesDone += size;
+            } else if (!retried.exists(path)) {
+                // One host-level retry on top of the fetcher's own;
+                // after that, skip -- the game will fetch on demand
+                // through the same cache when it actually needs it.
+                retried.set(path, true);
+                log("preload retry: " + path);
+                preloadQueue.unshift(path);
+            } else {
+                preloadFailed++;
+                log("preload skipped (failed): " + path);
+            }
+            updatePreloadUi();
+            pumpPreload();
+        };
+        loader.addEventListener(ProgressEvent.PROGRESS, function(e:ProgressEvent) {
+            activeBytes.set(path, e.bytesLoaded);
+            if (e.bytesTotal > 0) activeTotals.set(path, e.bytesTotal);
+            preloadFile.text = path;
+            updatePreloadUi();
+        });
+        loader.addEventListener(Event.COMPLETE, function(_) {
+            var size = activeTotals.exists(path)
+                ? activeTotals.get(path)
+                : estimateSize(path);
+            log("preload ok: " + path + " (" + Std.int(size) + " bytes)");
+            settle(true, size);
+        });
+        loader.addEventListener(IOErrorEvent.IO_ERROR, function(e:IOErrorEvent) {
+            log("preload failed: " + path + " (" + e.text + ")");
+            settle(false, 0);
+        });
+        loader.addEventListener(SecurityErrorEvent.SECURITY_ERROR,
+            function(e:SecurityErrorEvent) {
+                log("preload security error: " + path);
+                settle(false, 0);
+            });
+        try {
+            loader.load(new URLRequest(url));
+        } catch (e:Dynamic) {
+            settle(false, 0);
+        }
+    }
+
+    function mb(bytes:Float):String {
+        return Std.string(Math.round(bytes / 104857.6) / 10);
+    }
+
+    function updatePreloadUi() {
+        if (preloadFinished) return;
+        var active:Float = 0;
+        for (v in activeBytes) active += v;
+        var shown = bytesDone + active;
+        var total = bytesTotalEst;
+        if (shown > total) total = shown;
+        var frac = total > 0 ? shown / total : 0;
+        if (frac > 1) frac = 1;
+        var cx = STAGE_W / 2;
+        barFill.graphics.clear();
+        barFill.graphics.beginFill(0x3E9BE9);
+        barFill.graphics.drawRoundRect(
+            cx - BAR_W / 2, 302, Math.max(10, BAR_W * frac), BAR_H, 8, 8);
+        barFill.graphics.endFill();
+        preloadStatus.text = mb(shown) + " MB / " + mb(total) + " MB · 已完成 " +
+            preloadDone + "/" + preloadTotal +
+            (preloadFailed > 0 ? "（" + preloadFailed + " 个跳过）" : "");
+    }
+
+    function finishPreload() {
+        if (preloadFinished) return;
+        preloadFinished = true;
+        preloadPanel.visible = false;
+        log("preload done: " + preloadDone + "/" + preloadTotal +
+            " ok, " + preloadFailed + " skipped, " +
+            Std.int((flash.Lib.getTimer() - preloadStartTime) / 100) / 10 + "s");
         loadGame(gameUrl);
     }
 
@@ -196,6 +553,13 @@ class Host extends Sprite {
 
     function onEnterFrame(_) {
         assertScaleMode();
+        // Pre-download watchdog: never let preparation block entry
+        // for good, whatever the network does.
+        if (!preloadFinished && preloadStartTime > 0 &&
+            flash.Lib.getTimer() - preloadStartTime > PRELOAD_WATCHDOG_MS) {
+            log("preload watchdog: handing over to game anyway");
+            finishPreload();
+        }
         if (pressStartTime >= 0 && !pressToggled &&
             flash.Lib.getTimer() - pressStartTime >= LONG_PRESS_MS) {
             pressToggled = true;

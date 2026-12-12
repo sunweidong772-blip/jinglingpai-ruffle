@@ -59,7 +59,23 @@ async-task = "4.7.1"
 url = "2.5.2"
 webbrowser = "1.2.4"
 
-tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros"]}
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+
+# Jinglingpai v6: our own navigator backend (src/navigator.rs) does the
+# HTTP fetching itself so it can add a persistent disk cache, timeouts,
+# retries and fetch logging -- none of which the upstream
+# ExternalNavigatorBackend has. Feature set mirrors
+# ruffle_frontend_utils' reqwest configuration so the locked dependency
+# graph does not change.
+reqwest = { version = "0.13.5", features = [
+    "socks",
+    "cookies",
+    "charset",
+    "http2",
+    "system-proxy",
+    "rustls-no-provider",
+] }
+async-channel = "2.5.0"
 
 [features]
 jpegxr = ["ruffle_core/jpegxr"]

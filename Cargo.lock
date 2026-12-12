@@ -2778,11 +2778,13 @@ version = "0.1.0"
 dependencies = [
  "android-activity",
  "android_logger",
+ "async-channel",
  "async-task",
  "backtrace",
  "jni",
  "log",
  "ndk",
+ "reqwest",
  "ruffle_common",
  "ruffle_core",
  "ruffle_frontend_utils",

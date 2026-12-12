@@ -680,7 +680,7 @@ impl FetchContext {
         method: NavigationMethod,
         headers: IndexMap<String, String>,
         body: Option<(Vec<u8>, String)>,
-    ) -> Result<Box<dyn SuccessResponse>, ErrorResponse> {
+    ) -> Result<FetchOutcome, ErrorResponse> {
         let cacheable = method == NavigationMethod::Get && is_cacheable(&url);
         if !cacheable {
             let downloaded = self
@@ -688,9 +688,13 @@ impl FetchContext {
                 .await
                 .map_err(|f| match f {
                     FetchFailure::Fatal(e) => e,
-                    FetchFailure::Retryable(msg) | FetchFailure::NotModified => ErrorResponse {
+                    FetchFailure::Retryable(msg) => ErrorResponse {
                         url: url.to_string(),
                         error: Error::FetchError(msg),
+                    },
+                    FetchFailure::NotModified => ErrorResponse {
+                        url: url.to_string(),
+                        error: Error::FetchError("unexpected 304".into()),
                     },
                 })?;
             return Ok(self.into_response(downloaded));
@@ -709,7 +713,7 @@ impl FetchContext {
                     redact(&url),
                     bytes.len()
                 ));
-                return Ok(Box::new(BufferedResponse::new(
+                return Ok(FetchOutcome::Buffered(BufferedResponse::new(
                     url.to_string(),
                     bytes,
                     meta.content_type.as_deref().and_then(get_encoding),
@@ -726,7 +730,7 @@ impl FetchContext {
             {
                 Err(FetchFailure::NotModified) => {
                     self.cache.touch(&key, &mut meta);
-                    return Ok(Box::new(BufferedResponse::new(
+                    return Ok(FetchOutcome::Buffered(BufferedResponse::new(
                         url.to_string(),
                         bytes,
                         meta.content_type.as_deref().and_then(get_encoding),
@@ -743,7 +747,7 @@ impl FetchContext {
                         redact(&url),
                         bytes.len()
                     ));
-                    return Ok(Box::new(BufferedResponse::new(
+                    return Ok(FetchOutcome::Buffered(BufferedResponse::new(
                         url.to_string(),
                         bytes,
                         meta.content_type.as_deref().and_then(get_encoding),
@@ -777,7 +781,7 @@ impl FetchContext {
         key: &str,
         request_url: &Url,
         downloaded: Downloaded,
-    ) -> Box<dyn SuccessResponse> {
+    ) -> FetchOutcome {
         if let DownloadedBody::Buffered(bytes) = &downloaded.body {
             let now = now_secs();
             let meta = CacheMeta {
@@ -800,16 +804,16 @@ impl FetchContext {
         self.into_response(downloaded)
     }
 
-    fn into_response(&self, downloaded: Downloaded) -> Box<dyn SuccessResponse> {
+    fn into_response(&self, downloaded: Downloaded) -> FetchOutcome {
         match downloaded.body {
-            DownloadedBody::Buffered(bytes) => Box::new(BufferedResponse::new(
+            DownloadedBody::Buffered(bytes) => FetchOutcome::Buffered(BufferedResponse::new(
                 downloaded.final_url,
                 bytes,
                 downloaded.encoding,
                 downloaded.status,
                 downloaded.redirected,
             )),
-            DownloadedBody::Streaming(response) => Box::new(StreamingResponse {
+            DownloadedBody::Streaming(response) => FetchOutcome::Streaming(StreamingResponse {
                 url: downloaded.final_url,
                 response: Arc::new(Mutex::new(Some(response))),
                 encoding: downloaded.encoding,
@@ -817,6 +821,22 @@ impl FetchContext {
                 redirected: downloaded.redirected,
                 log: self.log.clone(),
             }),
+        }
+    }
+}
+
+/// Concrete response carried across the tokio task boundary
+/// (`Box<dyn SuccessResponse>` is not `Send`); boxed by the caller.
+enum FetchOutcome {
+    Buffered(BufferedResponse),
+    Streaming(StreamingResponse),
+}
+
+impl FetchOutcome {
+    fn into_boxed(self) -> Box<dyn SuccessResponse> {
+        match self {
+            FetchOutcome::Buffered(r) => Box::new(r),
+            FetchOutcome::Streaming(r) => Box::new(r),
         }
     }
 }
@@ -1144,7 +1164,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                         let _ = sender.send(result);
                     });
                     match receiver.await {
-                        Ok(result) => result,
+                        Ok(result) => result.map(|outcome| outcome.into_boxed()),
                         Err(_) => Err(ErrorResponse {
                             url: String::new(),
                             error: Error::FetchError("fetch task dropped".into()),
@@ -1255,7 +1275,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                             break;
                         }
                         Ok(read) => {
-                            let buffer = buffer.into_iter().take(read).collect::<Vec<_>>();
+                            let buffer = buffer[..read].to_vec();
                             if !send_action(&sender, SocketAction::Data(handle, buffer)).await {
                                 return;
                             }

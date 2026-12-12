@@ -64,6 +64,10 @@ object BackgroundDownloader {
     val total = AtomicInteger(0)
     val done = AtomicInteger(0)
     val failed = AtomicInteger(0)
+    /** v8: files the server no longer has (404 etc.) -- skipped,
+     *  not failures. Six module names in cache_modules.xml point
+     *  at files deleted from the official site years ago. */
+    val skippedDead = AtomicInteger(0)
     val skippedCached = AtomicInteger(0)
 
     private var appContext: Context? = null
@@ -137,10 +141,19 @@ object BackgroundDownloader {
                         return@execute
                     }
                     currentFile = url.substringAfterLast('/')
-                    if (downloadWithRetries(cache, url)) {
-                        done.incrementAndGet()
-                    } else {
-                        failed.incrementAndGet()
+                    when (val outcome = downloadWithRetries(cache, url)) {
+                        is Outcome.Ok -> done.incrementAndGet()
+                        is Outcome.Skipped -> {
+                            skippedDead.incrementAndGet()
+                            log("skip ${url.substringAfterLast('/')}: ${outcome.reason}")
+                        }
+                        is Outcome.Failed -> {
+                            failed.incrementAndGet()
+                            log(
+                                "failed ${url.substringAfterLast('/')}: " +
+                                    "${outcome.reason} after $MAX_ATTEMPTS attempts"
+                            )
+                        }
                     }
                 }
             }
@@ -149,8 +162,15 @@ object BackgroundDownloader {
                 Thread.sleep(1000)
             }
             finished = true
-            phase = if (failed.get() == 0) "已全部缓存" else "完成（${failed.get()} 个失败）"
-            log("done: ${done.get()}/${total.get()} ok, ${failed.get()} failed")
+            phase = when {
+                failed.get() > 0 -> "完成（${failed.get()} 个失败）"
+                skippedDead.get() > 0 -> "已全部缓存（${skippedDead.get()} 个服务器已删除）"
+                else -> "已全部缓存"
+            }
+            log(
+                "done: ${done.get()}/${total.get()} ok, " +
+                    "${skippedDead.get()} skipped (server-deleted), ${failed.get()} failed"
+            )
         } catch (e: Exception) {
             phase = "后台下载出错"
             finished = true
@@ -205,7 +225,7 @@ object BackgroundDownloader {
             readModuleNames(cache)?.let { return it }
             Thread.sleep(5000)
         }
-        if (downloadWithRetries(cache, DATA_BIN_URL)) {
+        if (downloadWithRetries(cache, DATA_BIN_URL) is Outcome.Ok) {
             readModuleNames(cache)?.let { return it }
         }
         return emptyList()
@@ -247,6 +267,7 @@ object BackgroundDownloader {
         val bin = File(cache, "$key.bin")
         val meta = File(cache, "$key.json")
         if (!bin.exists() || !meta.exists()) return false
+        if (bin.length() == 0L) return false
         return try {
             val sizeLine = meta.readLines().firstOrNull { it.startsWith("size=") }
             sizeLine != null && sizeLine.removePrefix("size=").toLong() == bin.length()
@@ -255,14 +276,23 @@ object BackgroundDownloader {
         }
     }
 
-    private fun downloadWithRetries(cache: File, url: String): Boolean {
+    private sealed class Outcome {
+        object Ok : Outcome()
+        /** Server no longer has the file; do not count as failure. */
+        class Skipped(val reason: String) : Outcome()
+        class Failed(val reason: String) : Outcome()
+    }
+
+    private fun downloadWithRetries(cache: File, url: String): Outcome {
         var backoffMs = 2_000L
+        var lastReason = "unknown"
         for (attempt in 1..MAX_ATTEMPTS) {
             waitWhilePaused()
-            when (downloadOnce(cache, url)) {
-                Result.OK -> return true
-                Result.PERMANENT -> return false
-                Result.RETRY -> {
+            when (val result = downloadOnce(cache, url)) {
+                is Attempt.Ok -> return Outcome.Ok
+                is Attempt.Permanent -> return Outcome.Skipped(result.reason)
+                is Attempt.Retry -> {
+                    lastReason = result.reason
                     if (attempt < MAX_ATTEMPTS) {
                         Thread.sleep(backoffMs)
                         backoffMs *= 3
@@ -270,17 +300,21 @@ object BackgroundDownloader {
                 }
             }
         }
-        return false
+        return Outcome.Failed(lastReason)
     }
 
-    private enum class Result { OK, RETRY, PERMANENT }
+    private sealed class Attempt {
+        object Ok : Attempt()
+        class Retry(val reason: String) : Attempt()
+        class Permanent(val reason: String) : Attempt()
+    }
 
     /**
      * One attempt with Range resume: partial bytes live in
      * <key>.dlpart across attempts (and across process restarts),
      * so a dropped connection continues instead of restarting.
      */
-    private fun downloadOnce(cache: File, url: String): Result {
+    private fun downloadOnce(cache: File, url: String): Attempt {
         val key = keyFor(url)
         val part = File(cache, "$key.dlpart")
         val existing = if (part.exists()) part.length() else 0L
@@ -303,13 +337,15 @@ object BackgroundDownloader {
                 // Partial file is already at/past EOF (stale resume
                 // point): drop it and retry from scratch.
                 part.delete()
-                return Result.RETRY
+                return Attempt.Retry("HTTP 416 stale resume point")
             }
             if (status in 400..499 && status != 408 && status != 429) {
                 part.delete()
-                return Result.PERMANENT
+                return Attempt.Permanent("HTTP $status 服务器已删除")
             }
-            if (status != 200 && status != 206) return Result.RETRY
+            if (status != 200 && status != 206) {
+                return Attempt.Retry("HTTP $status")
+            }
 
             val append = status == 206 && existing > 0
             val totalLength = when {
@@ -337,9 +373,18 @@ object BackgroundDownloader {
 
             if (totalLength > 0 && part.length() != totalLength) {
                 // Truncated: keep the partial file, next attempt resumes.
-                return Result.RETRY
+                return Attempt.Retry("truncated ${part.length()}/$totalLength bytes")
             }
-            if (part.length() == 0L) return Result.RETRY
+            if (part.length() == 0L) {
+                // 0-byte 200: broken file on the official site
+                // (ChatModule.swf); retrying will not fix it.
+                part.delete()
+                return Attempt.Permanent("empty body 服务器文件为空")
+            }
+            if (url.endsWith(".swf") && !hasSwfMagic(part)) {
+                part.delete()
+                return Attempt.Permanent("bad SWF magic 服务器文件损坏")
+            }
 
             val bin = File(cache, "$key.bin")
             val digest = sha256Hex(part)
@@ -347,12 +392,16 @@ object BackgroundDownloader {
                 // Same-key entry may have been stored by the game
                 // meanwhile; leave its metadata untouched.
                 part.delete()
-                return if (bin.exists()) Result.OK else Result.RETRY
+                return if (bin.exists()) {
+                    Attempt.Ok
+                } else {
+                    Attempt.Retry("rename into cache failed")
+                }
             }
             writeMeta(cache, key, url, connection, bin.length(), digest)
-            Result.OK
+            Attempt.Ok
         } catch (e: Exception) {
-            Result.RETRY
+            Attempt.Retry("${e.javaClass.simpleName}: ${e.message}")
         } finally {
             connection?.disconnect()
         }
@@ -382,6 +431,19 @@ object BackgroundDownloader {
         try {
             File(cache, "$key.json").writeText(text)
         } catch (ignored: Exception) {
+        }
+    }
+
+    /** SWF signature check, mirroring the Rust navigator (v8). */
+    private fun hasSwfMagic(file: File): Boolean {
+        return try {
+            val head = ByteArray(3)
+            val read = FileInputStream(file).use { it.read(head) }
+            read == 3 && (head.contentEquals("FWS".toByteArray()) ||
+                head.contentEquals("CWS".toByteArray()) ||
+                head.contentEquals("ZWS".toByteArray()))
+        } catch (e: Exception) {
+            false
         }
     }
 

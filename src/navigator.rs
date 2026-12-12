@@ -1,4 +1,5 @@
-//! Jinglingpai navigator backend (v6, used-resources list in v7).
+//! Jinglingpai navigator backend (v6; used-resources list in v7;
+//! paced cache delivery in v8).
 //!
 //! Replaces the upstream `ExternalNavigatorBackend`, which had no HTTP
 //! disk cache, no request timeouts, no retries and no fetch logging.
@@ -21,7 +22,16 @@
 //!     v7): every cacheable GET that succeeds is recorded by
 //!     scheme://host/path, so the shell's background downloader can
 //!     prioritise re-filling what the game actually uses (e.g.
-//!     after a cache clear) instead of guessing.
+//!     after a cache clear) instead of guessing,
+//!   * paced cache-hit delivery (v8): a cache hit used to resolve
+//!     and deliver instantly, and the game's Flash-era loader --
+//!     written assuming network latency -- lost completion events
+//!     and hung at the post-login 100% 1/1 screen on every login
+//!     once the cache was warm (network delivery entered the city
+//!     fine). Cache hits now mimic network timing: a short delay
+//!     before the response, then progress chunks at a paced rhythm,
+//!     and every waiter gets its own progress+complete sequence
+//!     (the per-key lock merges only the download, never delivery).
 //!
 //! Game resources are downloaded from the official site at runtime
 //! into the on-device cache only; nothing game-related ships in the
@@ -71,6 +81,14 @@ const MANIFEST_TTL_SECS: u64 = 600;
 /// Versioned SWF/DLL/bin resources: effectively immutable.
 const STATIC_TTL_SECS: u64 = 30 * 24 * 3600;
 const FETCH_LOG_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
+/// v8: delay before a cache hit resolves, mimicking the network
+/// latency the game's loader was written against (see module docs).
+const CACHE_HIT_DELAY: Duration = Duration::from_millis(30);
+/// v8: cache-hit delivery chunk size / inter-chunk delay, so
+/// progress events arrive at a network-like rhythm instead of all
+/// in the same frame as the load request.
+const CACHE_CHUNK: usize = 64 * 1024;
+const CACHE_CHUNK_DELAY: Duration = Duration::from_millis(12);
 
 #[derive(Clone)]
 pub struct AndroidNavigatorInterface;
@@ -331,7 +349,11 @@ impl HttpCache {
 
     /// Read and verify a cache entry. Any inconsistency (missing
     /// files, size or SHA-256 mismatch) is a miss, never an error.
-    fn lookup(&self, key: &str) -> Option<(CacheMeta, Vec<u8>)> {
+    /// v8: empty entries and `.swf` entries without SWF magic are
+    /// invalidated on sight -- before v8 a 0-byte 200 from the
+    /// official site (ChatModule.swf) was cached as a success and
+    /// would otherwise occupy the slot forever.
+    fn lookup(&self, key: &str, url: &Url) -> Option<(CacheMeta, Vec<u8>)> {
         let meta_text = std::fs::read_to_string(self.meta_path(key)).ok()?;
         let meta = CacheMeta::from_text(&meta_text)?;
         let bytes = std::fs::read(self.bin_path(key)).ok()?;
@@ -339,6 +361,11 @@ impl HttpCache {
             return None;
         }
         if sha256_hex(&bytes) != meta.sha256 {
+            return None;
+        }
+        if bytes.is_empty() || (is_swf_path(url) && !has_swf_magic(&bytes)) {
+            let _ = std::fs::remove_file(self.bin_path(key));
+            let _ = std::fs::remove_file(self.meta_path(key));
             return None;
         }
         Some((meta, bytes))
@@ -415,14 +442,34 @@ impl HttpCache {
     }
 }
 
+fn is_swf_path(url: &Url) -> bool {
+    url.path().to_ascii_lowercase().ends_with(".swf")
+}
+
+/// SWF signature: FWS (uncompressed), CWS (zlib), ZWS (LZMA).
+fn has_swf_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 3 && matches!(&bytes[..3], b"FWS" | b"CWS" | b"ZWS")
+}
+
 /// Whether a GET response may be cached. Dynamic endpoints (play
 /// page, login IP dispatch, server scripts) never are; static game
-/// resources are, keyed by path only.
+/// resources are, keyed by path only. v8: analytics beacons are
+/// never cached either -- newmisc.taomee.com misc.js pings carry
+/// per-event query strings, and with the query stripped from the
+/// cache key every beacon after the first was a cache hit that
+/// never reached the server (188 pings in one evening's log).
 fn is_cacheable(url: &Url) -> bool {
     if url.scheme() != "http" && url.scheme() != "https" {
         return false;
     }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if host == "newmisc.taomee.com" {
+        return false;
+    }
     let path = url.path().to_ascii_lowercase();
+    if host != "jl.61.com" && (path.ends_with(".js") || path.ends_with(".txt")) {
+        return false;
+    }
     let basename = path.rsplit('/').next().unwrap_or("");
     if basename == "ip.txt" || basename == "play.shtml" {
         return false;
@@ -704,6 +751,17 @@ impl FetchContext {
             }
         }
 
+        // v8: a 0-byte 200 on a GET is a broken official-site file
+        // (ChatModule.swf), not content. Retry it like any other
+        // transient failure and never let it into the cache.
+        if method == NavigationMethod::Get && bytes.is_empty() {
+            self.log.log(format!(
+                "{method_name} {redacted} attempt={attempt_no} status={status} bytes=0 ms={} result=error kind=empty-body",
+                started.elapsed().as_millis()
+            ));
+            return Err(FetchFailure::Retryable("empty body".into()));
+        }
+
         self.log.log(format!(
             "{method_name} {redacted} attempt={attempt_no} status={status} cl={} bytes={} ms={} result=ok",
             content_length
@@ -792,7 +850,7 @@ impl FetchContext {
         let lock = self.cache.lock_for(&key);
         let _guard = lock.lock().await;
 
-        if let Some((mut meta, bytes)) = self.cache.lookup(&key) {
+        if let Some((mut meta, bytes)) = self.cache.lookup(&key, &url) {
             let age = now_secs().saturating_sub(meta.fetched_at);
             if age <= ttl_for(&url) {
                 self.used.record(&url);
@@ -802,13 +860,7 @@ impl FetchContext {
                     redact(&url),
                     bytes.len()
                 ));
-                return Ok(FetchOutcome::Buffered(BufferedResponse::new(
-                    url.to_string(),
-                    bytes,
-                    meta.content_type.as_deref().and_then(get_encoding),
-                    200,
-                    false,
-                )));
+                return Ok(self.serve_cached(&url, &meta, bytes).await);
             }
             // Stale: revalidate. On 304 or any network failure, keep
             // serving the cached copy -- a stale resource beats a
@@ -820,13 +872,7 @@ impl FetchContext {
                 Err(FetchFailure::NotModified) => {
                     self.used.record(&url);
                     self.cache.touch(&key, &mut meta);
-                    return Ok(FetchOutcome::Buffered(BufferedResponse::new(
-                        url.to_string(),
-                        bytes,
-                        meta.content_type.as_deref().and_then(get_encoding),
-                        200,
-                        false,
-                    )));
+                    return Ok(self.serve_cached(&url, &meta, bytes).await);
                 }
                 Ok(downloaded) => {
                     return Ok(self.store_and_respond(&key, &url, downloaded));
@@ -838,13 +884,7 @@ impl FetchContext {
                         redact(&url),
                         bytes.len()
                     ));
-                    return Ok(FetchOutcome::Buffered(BufferedResponse::new(
-                        url.to_string(),
-                        bytes,
-                        meta.content_type.as_deref().and_then(get_encoding),
-                        200,
-                        false,
-                    )));
+                    return Ok(self.serve_cached(&url, &meta, bytes).await);
                 }
             }
         }
@@ -867,6 +907,27 @@ impl FetchContext {
         Ok(self.store_and_respond(&key, &url, downloaded))
     }
 
+    /// v8: serve a cache hit with network-like timing. The short
+    /// delay before resolving (plus paced chunk delivery in
+    /// `BufferedResponse`) replicates the latency the game's
+    /// loader was written against; instant delivery lost
+    /// completion events and hung the post-login load chain.
+    /// The per-key lock is still held here, so a duplicate
+    /// concurrent request waits and then gets its own hit and its
+    /// own progress+complete sequence -- downloads merge,
+    /// delivery never does.
+    async fn serve_cached(&self, url: &Url, meta: &CacheMeta, bytes: Vec<u8>) -> FetchOutcome {
+        tokio::time::sleep(CACHE_HIT_DELAY).await;
+        FetchOutcome::Buffered(BufferedResponse::new(
+            url.to_string(),
+            bytes,
+            meta.content_type.as_deref().and_then(get_encoding),
+            200,
+            false,
+            true,
+        ))
+    }
+
     fn store_and_respond(
         &self,
         key: &str,
@@ -875,6 +936,17 @@ impl FetchContext {
     ) -> FetchOutcome {
         self.used.record(request_url);
         if let DownloadedBody::Buffered(bytes) = &downloaded.body {
+            // v8: never cache a `.swf` body without SWF magic
+            // (broken/placeholder files on the official site);
+            // it is still delivered to the game as-is.
+            if is_swf_path(request_url) && !has_swf_magic(bytes) {
+                self.log.log(format!(
+                    "GET {} cache=not-stored reason=bad-swf-magic bytes={}",
+                    redact(request_url),
+                    bytes.len()
+                ));
+                return self.into_response(downloaded);
+            }
             let now = now_secs();
             let meta = CacheMeta {
                 url: redact(request_url),
@@ -904,6 +976,7 @@ impl FetchContext {
                 downloaded.encoding,
                 downloaded.status,
                 downloaded.redirected,
+                false,
             )),
             DownloadedBody::Streaming(response) => FetchOutcome::Streaming(StreamingResponse {
                 url: downloaded.final_url,
@@ -940,6 +1013,9 @@ struct BufferedResponse {
     encoding: Option<&'static Encoding>,
     status: u16,
     redirected: bool,
+    /// v8: cache hits deliver at a paced, network-like rhythm
+    /// (see module docs); network/file delivery is unpaced.
+    paced: bool,
 }
 
 impl BufferedResponse {
@@ -949,6 +1025,7 @@ impl BufferedResponse {
         encoding: Option<&'static Encoding>,
         status: u16,
         redirected: bool,
+        paced: bool,
     ) -> Self {
         Self {
             url,
@@ -957,6 +1034,7 @@ impl BufferedResponse {
             encoding,
             status,
             redirected,
+            paced,
         }
     }
 }
@@ -972,7 +1050,13 @@ impl SuccessResponse for BufferedResponse {
 
     fn body(mut self: Box<Self>) -> OwnedFuture<Vec<u8>, Error> {
         let bytes = self.bytes.split_off(self.pos);
-        Box::pin(async move { Ok(bytes) })
+        let paced = self.paced;
+        Box::pin(async move {
+            if paced {
+                tokio::time::sleep(CACHE_CHUNK_DELAY).await;
+            }
+            Ok(bytes)
+        })
     }
 
     fn text_encoding(&self) -> Option<&'static Encoding> {
@@ -992,10 +1076,21 @@ impl SuccessResponse for BufferedResponse {
         if self.pos >= self.bytes.len() {
             return Box::pin(async move { Ok(None) });
         }
-        let end = (self.pos + CHUNK).min(self.bytes.len());
+        let chunk_size = if self.paced { CACHE_CHUNK } else { CHUNK };
+        let end = (self.pos + chunk_size).min(self.bytes.len());
         let chunk = self.bytes[self.pos..end].to_vec();
         self.pos = end;
-        Box::pin(async move { Ok(Some(chunk)) })
+        let paced = self.paced;
+        Box::pin(async move {
+            if paced {
+                // Progress events at a network-like rhythm; the
+                // final chunk is followed by the loader's own
+                // complete handling a frame or more later, as on
+                // a real connection.
+                tokio::time::sleep(CACHE_CHUNK_DELAY).await;
+            }
+            Ok(Some(chunk))
+        })
     }
 
     fn expected_length(&self) -> Result<Option<u64>, Error> {
@@ -1224,6 +1319,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                             bytes,
                             None,
                             0,
+                            false,
                             false,
                         )),
                         Err(e) => {

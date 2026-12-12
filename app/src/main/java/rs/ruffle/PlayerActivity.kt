@@ -291,6 +291,11 @@ class PlayerActivity : GameActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(mSurfaceView, this)
     }
 
+    override fun onDestroy() {
+        ShellLog.append(this, "PlayerActivity destroyed (finishing=$isFinishing)")
+        super.onDestroy()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val keyboard = findViewById<View>(R.id.keyboard)
@@ -338,6 +343,15 @@ class PlayerActivity : GameActivity() {
         requestNoStatusBarFeature()
         supportActionBar?.hide()
         super.onCreate(savedInstanceState)
+        // v8: lifecycle markers in shell.log, so a process restart
+        // (new MainActivity/PlayerActivity lines) can be told apart
+        // from the game dropping back to its login screen inside
+        // the same process (no new lines, only fetch bursts).
+        ShellLog.append(
+            this,
+            "PlayerActivity created (host=" +
+                "${intent.getBooleanExtra("jinglingpaiHost", false)})"
+        )
         // v7: fill the resource cache in the background (used
         // resources first, then all 676 modules from data.bin).
         if (intent.getBooleanExtra("jinglingpaiHost", false)) {
@@ -411,7 +425,8 @@ class PlayerActivity : GameActivity() {
         if (total > 0) {
             sb.append(
                 "\n后台补齐：${BackgroundDownloader.done.get()}/$total" +
-                    "（失败 ${BackgroundDownloader.failed.get()}）"
+                    "（失败 ${BackgroundDownloader.failed.get()}，" +
+                    "服务器已删除跳过 ${BackgroundDownloader.skippedDead.get()}）"
             )
             val current = BackgroundDownloader.currentFile
             if (current.isNotEmpty() && !BackgroundDownloader.finished) {

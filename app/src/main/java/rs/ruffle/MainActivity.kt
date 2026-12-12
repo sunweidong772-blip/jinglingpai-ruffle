@@ -42,6 +42,11 @@ object ShellLog {
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // v8: see PlayerActivity -- process-restart marker.
+        ShellLog.append(
+            this,
+            "MainActivity created (fresh=${savedInstanceState == null})"
+        )
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 

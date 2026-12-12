@@ -365,10 +365,14 @@ async fn run(app: AndroidApp) {
                                 } else {
                                     // Jinglingpai fix: forward the movie URL's
                                     // query parameters (sign/sid, parsed from
-                                    // the play page by the shell) as flashvars,
-                                    // and log fetch failures instead of
-                                    // swallowing them (the old empty callback
-                                    // made every failure a silent white screen).
+                                    // the play page by the shell) as flashvars.
+                                    // The completion callback in this ruffle
+                                    // version is success-only (it receives the
+                                    // loaded movie's header and never fires on
+                                    // failure), so log its firing: the presence
+                                    // of this line in trace.log proves the root
+                                    // movie arrived, its absence is the failure
+                                    // signal the old empty callback hid.
                                     let parameters: Vec<(String, String)> = movie_url
                                         .query_pairs()
                                         .map(|(key, value)| {
@@ -378,12 +382,8 @@ async fn run(app: AndroidApp) {
                                     player_lock.fetch_root_movie(
                                         url,
                                         parameters,
-                                        Box::new(|result| {
-                                            if let Err(error) = result {
-                                                log::error!(
-                                                    "Failed to fetch root movie: {error:?}"
-                                                );
-                                            }
+                                        Box::new(|_header| {
+                                            log::info!("Root movie fetch completed");
                                         }),
                                     )
                                 }

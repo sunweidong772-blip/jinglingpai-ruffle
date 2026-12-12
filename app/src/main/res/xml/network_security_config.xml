@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Jinglingpai shell: the game is served over plain HTTP (jl.61.com),
+     so cleartext traffic must be permitted explicitly on modern targets. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

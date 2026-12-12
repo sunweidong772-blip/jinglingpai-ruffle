@@ -26,8 +26,15 @@ import com.google.androidgamesdk.GameActivity
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 class PlayerActivity : GameActivity() {
+    // Cache for the HTTP(S) SWF fetch below: the Rust side may ask for the
+    // bytes more than once, and re-downloading the root movie is wasteful.
+    private var httpSwfCache: ByteArray? = null
+    private var httpSwfCacheKey: String? = null
+
     @Suppress("unused")
     // Used by Rust
     private val swfBytes: ByteArray?
@@ -47,8 +54,55 @@ class PlayerActivity : GameActivity() {
                 } catch (ignored: IOException) {
                 }
             }
+            if (uri?.scheme == "http" || uri?.scheme == "https") {
+                // Jinglingpai fix: fetch the root movie ourselves instead of
+                // letting the Rust-side fetcher fail silently (its completion
+                // callback used to swallow every error, producing an endless
+                // white screen). On failure we return null, which falls back
+                // to the original Rust fetch path.
+                return fetchHttpSwf(uri)
+            }
             return null
         }
+
+    private fun fetchHttpSwf(uri: Uri): ByteArray? {
+        val key = uri.toString()
+        httpSwfCache?.let { cached ->
+            if (httpSwfCacheKey == key) {
+                return cached
+            }
+        }
+        return try {
+            val connection = (URL(key).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", BROWSER_USER_AGENT)
+                setRequestProperty("Referer", "http://jl.61.com/play.shtml")
+            }
+            val status = connection.responseCode
+            val bytes = if (status in 200..299) {
+                connection.inputStream?.use { it.readBytes() }
+            } else {
+                null
+            }
+            Log.i(
+                TAG,
+                "Root SWF fetch $key -> HTTP $status, ${bytes?.size ?: 0} bytes"
+            )
+            if (bytes != null) {
+                httpSwfCache = bytes
+                httpSwfCacheKey = key
+                bytes
+            } else {
+                Log.e(TAG, "Root SWF fetch failed for $key: HTTP $status")
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Root SWF fetch failed for $uri", e)
+            null
+        }
+    }
 
     @Suppress("unused")
     // Used by Rust
@@ -267,6 +321,11 @@ class PlayerActivity : GameActivity() {
     }
 
     companion object {
+        private const val TAG = "JinglingpaiShell"
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
         init {
             // load the native activity
             System.loadLibrary("ruffle_android")

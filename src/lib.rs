@@ -363,7 +363,29 @@ async fn run(app: AndroidApp) {
                                         context.set_root_movie(movie);
                                     });
                                 } else {
-                                    player_lock.fetch_root_movie(url, Vec::new(), Box::new(|_| {}))
+                                    // Jinglingpai fix: forward the movie URL's
+                                    // query parameters (sign/sid, parsed from
+                                    // the play page by the shell) as flashvars,
+                                    // and log fetch failures instead of
+                                    // swallowing them (the old empty callback
+                                    // made every failure a silent white screen).
+                                    let parameters: Vec<(String, String)> = movie_url
+                                        .query_pairs()
+                                        .map(|(key, value)| {
+                                            (key.into_owned(), value.into_owned())
+                                        })
+                                        .collect();
+                                    player_lock.fetch_root_movie(
+                                        url,
+                                        parameters,
+                                        Box::new(|result| {
+                                            if let Err(error) = result {
+                                                log::error!(
+                                                    "Failed to fetch root movie: {error:?}"
+                                                );
+                                            }
+                                        }),
+                                    )
                                 }
                                 player_lock.set_is_playing(true); // Desktop player will auto-play.
 

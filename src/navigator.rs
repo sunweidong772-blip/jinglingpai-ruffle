@@ -363,7 +363,9 @@ impl HttpCache {
         if sha256_hex(&bytes) != meta.sha256 {
             return None;
         }
-        if bytes.is_empty() || (is_swf_path(url) && !has_swf_magic(&bytes)) {
+        if bytes.is_empty()
+            || (is_swf_path(url) && !is_version_manifest(url) && !has_swf_magic(&bytes))
+        {
             let _ = std::fs::remove_file(self.bin_path(key));
             let _ = std::fs::remove_file(self.meta_path(key));
             return None;
@@ -449,6 +451,25 @@ fn is_swf_path(url: &Url) -> bool {
 /// SWF signature: FWS (uncompressed), CWS (zlib), ZWS (LZMA).
 fn has_swf_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && matches!(&bytes[..3], b"FWS" | b"CWS" | b"ZWS")
+}
+
+/// The game's version manifest (`version<digits>.swf`) is not a
+/// real SWF: an 8-byte header plus a zlib stream. Exempt it from
+/// the magic check so it can be cached (v9).
+fn is_version_manifest(url: &Url) -> bool {
+    let name = url
+        .path()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match name
+        .strip_prefix("version")
+        .and_then(|rest| rest.strip_suffix(".swf"))
+    {
+        Some(digits) => !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+        None => false,
+    }
 }
 
 /// Whether a GET response may be cached. Dynamic endpoints (play
@@ -751,15 +772,26 @@ impl FetchContext {
             }
         }
 
-        // v8: a 0-byte 200 on a GET is a broken official-site file
-        // (ChatModule.swf), not content. Retry it like any other
-        // transient failure and never let it into the cache.
+        // v9 (reverts v8): a 0-byte 200 on a GET is a broken
+        // official-site file (ChatModule.swf), but the game
+        // tolerates an empty success and hangs the whole load
+        // chain on a loader error. Deliver it as success exactly
+        // like v7; store_and_respond keeps it out of the cache.
         if method == NavigationMethod::Get && bytes.is_empty() {
             self.log.log(format!(
-                "{method_name} {redacted} attempt={attempt_no} status={status} bytes=0 ms={} result=error kind=empty-body",
+                "{method_name} {redacted} attempt={attempt_no} status={status} bytes=0 ms={} result=ok note=empty-body",
                 started.elapsed().as_millis()
             ));
-            return Err(FetchFailure::Retryable("empty body".into()));
+            return Ok(Downloaded {
+                final_url,
+                status,
+                redirected,
+                encoding,
+                etag,
+                last_modified,
+                content_type,
+                body: DownloadedBody::Buffered(bytes),
+            });
         }
 
         self.log.log(format!(
@@ -936,10 +968,24 @@ impl FetchContext {
     ) -> FetchOutcome {
         self.used.record(request_url);
         if let DownloadedBody::Buffered(bytes) = &downloaded.body {
+            // v9: an empty body is delivered as success (the game
+            // tolerates it; an error hangs the load chain) but
+            // never cached, so it cannot occupy the slot.
+            if bytes.is_empty() {
+                self.log.log(format!(
+                    "GET {} cache=not-stored reason=empty-body bytes=0",
+                    redact(request_url)
+                ));
+                return self.into_response(downloaded);
+            }
             // v8: never cache a `.swf` body without SWF magic
             // (broken/placeholder files on the official site);
-            // it is still delivered to the game as-is.
-            if is_swf_path(request_url) && !has_swf_magic(bytes) {
+            // it is still delivered to the game as-is. v9: the
+            // version manifest is exempt (not a real SWF).
+            if is_swf_path(request_url)
+                && !is_version_manifest(request_url)
+                && !has_swf_magic(bytes)
+            {
                 self.log.log(format!(
                     "GET {} cache=not-stored reason=bad-swf-magic bytes={}",
                     redact(request_url),
@@ -970,14 +1016,19 @@ impl FetchContext {
 
     fn into_response(&self, downloaded: Downloaded) -> FetchOutcome {
         match downloaded.body {
-            DownloadedBody::Buffered(bytes) => FetchOutcome::Buffered(BufferedResponse::new(
-                downloaded.final_url,
-                bytes,
-                downloaded.encoding,
-                downloaded.status,
-                downloaded.redirected,
-                false,
-            )),
+            DownloadedBody::Buffered(bytes) => {
+                // v9: pace an empty body like a cache hit so its
+                // resolve+complete keeps network-like timing.
+                let paced = bytes.is_empty();
+                FetchOutcome::Buffered(BufferedResponse::new(
+                    downloaded.final_url,
+                    bytes,
+                    downloaded.encoding,
+                    downloaded.status,
+                    downloaded.redirected,
+                    paced,
+                ))
+            }
             DownloadedBody::Streaming(response) => FetchOutcome::Streaming(StreamingResponse {
                 url: downloaded.final_url,
                 response: Arc::new(Mutex::new(Some(response))),

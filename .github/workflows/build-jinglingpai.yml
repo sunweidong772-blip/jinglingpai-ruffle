@@ -71,6 +71,25 @@ jobs:
           find native-libs -name '*.so' -exec cp -v {} app/src/main/jniLibs/arm64-v8a/ \;
           ls -lR app/src/main/jniLibs
 
+      # Route A host SWF: compiled from host/Host.hx (our own source)
+      # with Haxe, a single-binary SWF compiler. Apache Royale's mxmlc
+      # was evaluated first but its distribution does not ship
+      # playerglobal.swc (Adobe licensing), so it cannot compile
+      # flash.* AS3 out of the box; Haxe needs no Java and no extra
+      # libraries. Version and checksum are pinned.
+      - name: Build host SWF
+        run: |
+          curl -fsSL -o /tmp/haxe.tar.gz \
+            https://github.com/HaxeFoundation/haxe/releases/download/4.3.7/haxe-4.3.7-linux64.tar.gz
+          echo "a156b3d039daa572f1f9329870ee753e3c39b7514fe8c818069323579659acca  /tmp/haxe.tar.gz" \
+            | sha256sum -c -
+          mkdir -p /tmp/haxe app/src/main/assets
+          tar xzf /tmp/haxe.tar.gz -C /tmp/haxe --strip-components=1
+          /tmp/haxe/haxe -main Host -cp host \
+            -swf app/src/main/assets/host.swf \
+            -swf-version 14 -D swf-header=1200:660:24:101418
+          ls -l app/src/main/assets/host.swf
+
       - name: Set up Java 17
         uses: actions/setup-java@v6
         with:

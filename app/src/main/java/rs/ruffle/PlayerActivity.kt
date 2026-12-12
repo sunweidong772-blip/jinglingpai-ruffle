@@ -34,11 +34,20 @@ class PlayerActivity : GameActivity() {
     // bytes more than once, and re-downloading the root movie is wasteful.
     private var httpSwfCache: ByteArray? = null
     private var httpSwfCacheKey: String? = null
+    private var hostSwfCache: ByteArray? = null
 
     @Suppress("unused")
     // Used by Rust
     private val swfBytes: ByteArray?
         get() {
+            if (intent.getBooleanExtra("jinglingpaiHost", false)) {
+                // Route A: the root movie is the bundled host.swf,
+                // served as local bytes so the first frame never
+                // depends on the network. The intent data URI is the
+                // play-page identity (with sign/sid in its query),
+                // not something to fetch.
+                return hostSwfBytes()
+            }
             val uri = intent.data
             if (uri?.scheme == "content") {
                 try {
@@ -64,6 +73,21 @@ class PlayerActivity : GameActivity() {
             }
             return null
         }
+
+    private fun hostSwfBytes(): ByteArray? {
+        hostSwfCache?.let { return it }
+        return try {
+            val bytes = assets.open("host.swf").use { it.readBytes() }
+            Log.i(TAG, "Host SWF from assets: ${bytes.size} bytes")
+            ShellLog.append(this, "Host SWF from assets: ${bytes.size} bytes")
+            hostSwfCache = bytes
+            bytes
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to read host.swf from assets", e)
+            ShellLog.append(this, "Host SWF read failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+    }
 
     private fun fetchHttpSwf(uri: Uri): ByteArray? {
         val key = uri.toString()

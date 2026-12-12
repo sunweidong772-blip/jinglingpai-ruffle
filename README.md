@@ -5,7 +5,9 @@
 ## 与上游的差异（仅此几处）
 
 - 修复导航器 base URL：用真实 SWF 地址作为相对资源解析基准（上游写死 `file://movie.swf`，多文件游戏会白屏）；
-- 入口写死为该游戏的公开客户端地址，打开即加载，无需手动输入 URL；
+- 关闭导航器的 http→https 强制升级（上游安卓壳写死开启，http-only 的游戏站资源会被改写到 https 后静默失败；桌面版默认关闭）；
+- 本地宿主 SWF（`host/Host.hx`，自写源码，CI 用 Haxe 编译进 assets）：根电影是包内本地字节、第一帧不依赖网络，宿主以游戏 play 页的网页身份加载真游戏并透传 sign/sid，加载状态直接显示在屏幕左上角；
+- 入口写死为该游戏的公开 play 页地址，打开即加载，无需手动输入 URL；
 - 播放器 Activity 固定横屏（sensorLandscape）；
 - 包名 `com.xiaofangkuai.jinglingpai`、应用名「热血精灵派」、图标取自该游戏客户端的公开素材。
 

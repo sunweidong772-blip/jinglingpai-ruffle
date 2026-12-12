@@ -310,6 +310,14 @@ async fn run(app: AndroidApp) {
                                 // against this base; the previous hardcoded
                                 // `file://movie.swf` made them resolve to local
                                 // file paths that do not exist.
+                                //
+                                // Route A: the root movie is the bundled
+                                // host.swf (local bytes via get_swf_bytes),
+                                // and this URI is its web identity — the
+                                // game's play page with sign/sid in the
+                                // query. The host loads the real game from
+                                // there, so relative resources resolve
+                                // against jl.61.com as on the web.
                                 let (url, bytes) = with_activity(&app, |env, activity| {
                                     (
                                         JavaInterface::get_swf_uri(env, activity),
@@ -322,7 +330,9 @@ async fn run(app: AndroidApp) {
                                 // Jinglingpai: capture the URL's query parameters
                                 // (sign/sid) now, before movie_url is moved into
                                 // the navigator below; they are forwarded as
-                                // flashvars when the root movie is fetched.
+                                // flashvars when the root movie is fetched, and
+                                // SwfMovieData also extracts them from the URL
+                                // for the local-bytes path.
                                 let root_movie_parameters: Vec<(String, String)> =
                                     movie_url
                                         .query_pairs()
@@ -330,6 +340,26 @@ async fn run(app: AndroidApp) {
                                             (key.into_owned(), value.into_owned())
                                         })
                                         .collect();
+                                log::info!(
+                                    "Root movie identity: {} ({} local bytes, parameters: {:?})",
+                                    url,
+                                    bytes.as_ref().map_or(0, |b| b.len()),
+                                    root_movie_parameters
+                                        .iter()
+                                        .map(|(key, _)| key.as_str())
+                                        .collect::<Vec<_>>()
+                                );
+                                // Web identity: send the play page as Referer
+                                // on resource fetches, like a browser would.
+                                let referer = if movie_url.scheme() == "http"
+                                    || movie_url.scheme() == "https"
+                                {
+                                    let mut referer = movie_url.clone();
+                                    referer.set_query(None);
+                                    Some(referer)
+                                } else {
+                                    None
+                                };
                                 let player_id = PlayerId::new();
 
                                 let future_spawner = AndroidExecutor {
@@ -339,11 +369,23 @@ async fn run(app: AndroidApp) {
 
                                 let navigator = ExternalNavigatorBackend::new(
                                     movie_url.clone(),
-                                    None,
+                                    referer,
                                     None,
                                     future_spawner,
                                     None,
-                                    true,
+                                    // Jinglingpai fix: do NOT upgrade http to
+                                    // https. jl.61.com is an http-only game
+                                    // host; with upgrade enabled every
+                                    // resource fetch was rewritten to
+                                    // https://jl.61.com/... and failed
+                                    // silently — the likely root cause of
+                                    // the v1 white screen and v2 black
+                                    // screen (root movie arrived, its whole
+                                    // load chain did not). Desktop Ruffle
+                                    // defaults this off (--upgrade-to-https
+                                    // is opt-in); the Android shell had it
+                                    // hardcoded on.
+                                    false,
                                     Default::default(),
                                     ruffle_core::backend::navigator::SocketMode::Allow,
                                     Rc::new(PlayingContent::DirectFile(ContentDescriptor::new_remote(movie_url))),
@@ -369,6 +411,11 @@ async fn run(app: AndroidApp) {
                                 let mut player_lock = player.lock().unwrap();
 
                                 if let Some(bytes) = bytes {
+                                    // Local root movie bytes (route A: the
+                                    // bundled host.swf). Its identity URL
+                                    // carries sign/sid in the query, which
+                                    // SwfMovieData extracts into the
+                                    // movie's parameters (flashvars).
                                     let movie = SwfMovieData::from_data(&bytes, url, None, None).unwrap();
                                     player_lock.mutate_with_update_context(|context| {
                                         context.set_root_movie(movie);

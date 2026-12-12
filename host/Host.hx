@@ -10,10 +10,18 @@
 //
 // Every step is trace()d (the shell writes trace.log to the app's
 // external files dir) and recorded for an on-stage diagnostic overlay.
-// The overlay is hidden by default so it never covers the game; it
-// appears automatically if loading fails, and a long press (hold touch
-// ~1.2s anywhere) toggles it manually for screenshots. It never
-// intercepts mouse input.
+// The overlay NEVER shows on its own -- not at startup, not on error;
+// only a long press (hold touch ~1.2s anywhere) toggles it manually
+// for screenshots. It never intercepts mouse input. Normal play is
+// a clean screen with zero diagnostic letters.
+//
+// Careful with trace(): Haxe's default trace handler (flash.Boot)
+// draws every line on stage in a TextField with a "file:line:"
+// prefix, bypassing the overlay logic entirely -- that is what kept
+// a screenful of letters over the game in v3/v4 even with the
+// overlay hidden. main() therefore replaces haxe.Log.trace with a
+// forwarder to the AS3 global trace(), which the shell's log
+// backend writes to trace.log and nothing draws on screen.
 //
 // The host also pins the stage scale mode to SHOW_ALL (whole 1200x660
 // stage visible, letterboxed). The game sets NO_BORDER, which on a
@@ -62,14 +70,23 @@ class Host extends Sprite {
     var overlayFields:Array<TextField> = [];
     var gameLayer:Sprite;
     var lastProgressStep:Int = -1;
-    // Diagnostic overlay: hidden unless loading fails or the user
-    // long-presses to toggle it (see header comment).
+    // Diagnostic overlay: hidden always; only the user's long press
+    // toggles it (see header comment).
     var overlayVisible:Bool = false;
     var pressStartTime:Int = -1;
     var pressToggled:Bool = false;
     static inline var LONG_PRESS_MS = 1200;
 
     static function main() {
+        // Route trace() to the AS3 global trace (shell trace.log file)
+        // instead of Haxe's default on-stage TextField. Guarded: if
+        // the global is somehow unavailable, drop the line rather
+        // than break startup -- the overlay copy is still recorded.
+        haxe.Log.trace = function(v:Dynamic, ?pos:haxe.PosInfos) {
+            try {
+                flash.Lib.trace(Std.string(v));
+            } catch (e:Dynamic) {}
+        };
         flash.Lib.current.addChild(new Host());
     }
 
@@ -112,7 +129,7 @@ class Host extends Sprite {
             addChild(field);
         }
 
-        log("host start (jinglingpai shell 1.3-jlp)");
+        log("host start (jinglingpai shell 1.4-jlp)");
 
         if (stage != null) {
             begin();
@@ -198,10 +215,10 @@ class Host extends Sprite {
         pressStartTime = -1;
     }
 
-    // Loading failures surface the overlay automatically: a clean
-    // screen in normal play, diagnostics exactly when something broke.
+    // Errors go to trace.log (and the recorded overlay lines) only.
+    // The overlay never pops up on its own, error or not; long-press
+    // is the single way to see it.
     function logError(message:String) {
-        overlayVisible = true;
         log(message);
     }
 
@@ -265,13 +282,9 @@ class Host extends Sprite {
         var elapsed = (flash.Lib.getTimer() - startTime) / 1000;
         var line = "[" + Math.round(elapsed * 10) / 10 + "s] " + message;
         lines.push(line);
-        // trace() goes to the shell's trace.log on-device. Desktop
-        // Ruffle renders trace() on screen, which would double-draw
-        // over this overlay, so local mirror tests compile with
-        // -D no_host_trace to silence it.
-        #if !no_host_trace
+        // trace() is forwarded to the AS3 global trace by the handler
+        // installed in main(): file only, never drawn on stage.
         trace("host: " + line);
-        #end
         renderOverlay();
     }
 

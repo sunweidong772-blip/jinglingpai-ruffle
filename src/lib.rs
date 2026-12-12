@@ -319,6 +319,17 @@ async fn run(app: AndroidApp) {
                                 .unwrap();
                                 let movie_url = Url::parse(&url)
                                     .unwrap_or_else(|_| Url::parse("file://movie.swf").unwrap());
+                                // Jinglingpai: capture the URL's query parameters
+                                // (sign/sid) now, before movie_url is moved into
+                                // the navigator below; they are forwarded as
+                                // flashvars when the root movie is fetched.
+                                let root_movie_parameters: Vec<(String, String)> =
+                                    movie_url
+                                        .query_pairs()
+                                        .map(|(key, value)| {
+                                            (key.into_owned(), value.into_owned())
+                                        })
+                                        .collect();
                                 let player_id = PlayerId::new();
 
                                 let future_spawner = AndroidExecutor {
@@ -373,15 +384,9 @@ async fn run(app: AndroidApp) {
                                     // of this line in trace.log proves the root
                                     // movie arrived, its absence is the failure
                                     // signal the old empty callback hid.
-                                    let parameters: Vec<(String, String)> = movie_url
-                                        .query_pairs()
-                                        .map(|(key, value)| {
-                                            (key.into_owned(), value.into_owned())
-                                        })
-                                        .collect();
                                     player_lock.fetch_root_movie(
                                         url,
-                                        parameters,
+                                        root_movie_parameters,
                                         Box::new(|_header| {
                                             log::info!("Root movie fetch completed");
                                         }),

@@ -393,6 +393,7 @@ async fn run(app: AndroidApp) {
                                     AndroidNavigatorInterface,
                                     shell_dir.join("http-cache"),
                                     shell_dir.join("fetch.log"),
+                                    shell_dir.join("used-resources.txt"),
                                 );
 
                                 playerbox = Some(ActivePlayer {

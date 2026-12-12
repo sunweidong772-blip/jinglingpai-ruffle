@@ -1,4 +1,4 @@
-//! Jinglingpai navigator backend (v6).
+//! Jinglingpai navigator backend (v6, used-resources list in v7).
 //!
 //! Replaces the upstream `ExternalNavigatorBackend`, which had no HTTP
 //! disk cache, no request timeouts, no retries and no fetch logging.
@@ -16,7 +16,12 @@
 //!     backoff for transient failures (connect error, read stall,
 //!     truncated body, 429, 5xx),
 //!   * one line per fetch in `ruffle/fetch.log` next to trace.log,
-//!     with sign/sid/token query values redacted.
+//!     with sign/sid/token query values redacted,
+//!   * a persistent used-resources list (`ruffle/used-resources.txt`,
+//!     v7): every cacheable GET that succeeds is recorded by
+//!     scheme://host/path, so the shell's background downloader can
+//!     prioritise re-filling what the game actually uses (e.g.
+//!     after a cache clear) instead of guessing.
 //!
 //! Game resources are downloaded from the official site at runtime
 //! into the on-device cache only; nothing game-related ships in the
@@ -35,7 +40,7 @@ use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use ruffle_core::swf::Encoding;
 use ruffle_frontend_utils::backends::navigator::{FutureSpawner, NavigatorInterface};
 use ruffle_frontend_utils::content::PlayingContent;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, LineWriter, Write};
 use std::path::{Path, PathBuf};
@@ -139,6 +144,60 @@ impl FetchLog {
             if let Some(writer) = guard.as_mut() {
                 let _ = writeln!(writer, "[{}] {}", now_secs(), line);
             }
+        }
+    }
+}
+
+/// Persistent list of resources the game has successfully fetched
+/// (`ruffle/used-resources.txt`, one scheme://host/path per line, no
+/// query string so no sign/sid ever lands in it). The background
+/// downloader reads it to prioritise what to re-fill first.
+struct UsedResources {
+    path: PathBuf,
+    seen: Mutex<HashSet<String>>,
+}
+
+const USED_RESOURCES_CAP: usize = 20000;
+
+impl UsedResources {
+    fn new(path: PathBuf) -> Self {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut seen = HashSet::new();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    seen.insert(line.to_string());
+                }
+            }
+        }
+        Self {
+            path,
+            seen: Mutex::new(seen),
+        }
+    }
+
+    fn record(&self, url: &Url) {
+        let host = url.host_str().unwrap_or("");
+        let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let entry = format!("{}://{}{}{}", url.scheme(), host, port, url.path());
+        let mut seen = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        if seen.len() >= USED_RESOURCES_CAP || seen.contains(&entry) {
+            return;
+        }
+        seen.insert(entry.clone());
+        drop(seen);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(file, "{entry}");
         }
     }
 }
@@ -450,6 +509,7 @@ struct FetchContext {
     client: Arc<reqwest::Client>,
     cache: Arc<HttpCache>,
     log: Arc<FetchLog>,
+    used: Arc<UsedResources>,
 }
 
 impl FetchContext {
@@ -735,6 +795,7 @@ impl FetchContext {
         if let Some((mut meta, bytes)) = self.cache.lookup(&key) {
             let age = now_secs().saturating_sub(meta.fetched_at);
             if age <= ttl_for(&url) {
+                self.used.record(&url);
                 self.cache.note_access(&key, &meta);
                 self.log.log(format!(
                     "GET {} cache=hit-fresh bytes={} age_s={age} result=ok",
@@ -757,6 +818,7 @@ impl FetchContext {
                 .await
             {
                 Err(FetchFailure::NotModified) => {
+                    self.used.record(&url);
                     self.cache.touch(&key, &mut meta);
                     return Ok(FetchOutcome::Buffered(BufferedResponse::new(
                         url.to_string(),
@@ -770,6 +832,7 @@ impl FetchContext {
                     return Ok(self.store_and_respond(&key, &url, downloaded));
                 }
                 Err(_) => {
+                    self.used.record(&url);
                     self.log.log(format!(
                         "GET {} cache=hit-stale-served bytes={} age_s={age} result=ok",
                         redact(&url),
@@ -810,6 +873,7 @@ impl FetchContext {
         request_url: &Url,
         downloaded: Downloaded,
     ) -> FetchOutcome {
+        self.used.record(request_url);
         if let DownloadedBody::Buffered(bytes) = &downloaded.body {
             let now = now_secs();
             let meta = CacheMeta {
@@ -1055,6 +1119,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> CachingNavigatorBackend<F, 
         interface: I,
         cache_dir: PathBuf,
         fetch_log_path: PathBuf,
+        used_resources_path: PathBuf,
     ) -> Self {
         let log = Arc::new(FetchLog::new(fetch_log_path));
         let mut builder = reqwest::ClientBuilder::new()
@@ -1078,6 +1143,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> CachingNavigatorBackend<F, 
                 client: Arc::new(client),
                 cache: Arc::new(HttpCache::new(cache_dir)),
                 log: log.clone(),
+                used: Arc::new(UsedResources::new(used_resources_path)),
             })),
             Err(e) => {
                 log.log(format!("http client build failed: {e}"));

@@ -25,8 +25,8 @@ android {
         applicationId = "com.xiaofangkuai.jinglingpai"
         minSdk = 26
         targetSdk = 37
-        versionCode = 261207
-        versionName = "1.5-jlp"
+        versionCode = 261208
+        versionName = "1.6-jlp"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

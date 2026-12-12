@@ -1,12 +1,19 @@
 package rs.ruffle
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Build.VERSION_CODES
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
@@ -17,6 +24,7 @@ import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.PopupMenu
+import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -28,6 +36,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.system.exitProcess
 
 class PlayerActivity : GameActivity() {
     // Cache for the HTTP(S) SWF fetch below: the Rust side may ask for the
@@ -270,8 +279,12 @@ class PlayerActivity : GameActivity() {
                 keyboard.visibility = View.VISIBLE
             }
         }
+        // v7: the menu button opens the shell menu (native Android
+        // popup, so touch always works -- the in-game long-press
+        // diagnostic overlay is swallowed by the game). The game's
+        // own context menu stays one tap away inside it.
         layout.findViewById<View>(R.id.button_cm)
-            .setOnClickListener { requestContextMenu() }
+            .setOnClickListener { showShellMenu(it) }
         layout.requestLayout()
         layout.requestFocus()
         mSurfaceView.holder.addCallback(this)
@@ -325,6 +338,126 @@ class PlayerActivity : GameActivity() {
         requestNoStatusBarFeature()
         supportActionBar?.hide()
         super.onCreate(savedInstanceState)
+        // v7: fill the resource cache in the background (used
+        // resources first, then all 676 modules from data.bin).
+        if (intent.getBooleanExtra("jinglingpaiHost", false)) {
+            BackgroundDownloader.start(this)
+        }
+    }
+
+    private fun showShellMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, MENU_RESOURCES, 0, "资源下载")
+        popup.menu.add(0, MENU_RESTART, 1, "重连/重启播放器")
+        popup.menu.add(0, MENU_GAME, 2, "游戏菜单")
+        popup.menu.add(0, MENU_EXIT, 3, "退出")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_RESOURCES -> showResourceDialog()
+                MENU_RESTART -> confirmRestart()
+                MENU_GAME -> requestContextMenu()
+                MENU_EXIT -> finish()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    /**
+     * Resource cache status: cached file count/size, background
+     * fill-in progress, pause/resume. Refreshes once a second
+     * while open.
+     */
+    private fun showResourceDialog() {
+        val textView = TextView(this).apply {
+            setPadding(48, 32, 48, 16)
+            textSize = 15f
+        }
+        val handler = Handler(Looper.getMainLooper())
+        lateinit var refresh: Runnable
+        refresh = Runnable {
+            textView.text = resourceStatusText()
+            handler.postDelayed(refresh, 1000)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("资源下载")
+            .setView(textView)
+            .setPositiveButton(
+                if (BackgroundDownloader.paused) "继续下载" else "暂停下载"
+            ) { _, _ ->
+                BackgroundDownloader.paused = !BackgroundDownloader.paused
+                ShellLog.append(
+                    this,
+                    "bg-download ${if (BackgroundDownloader.paused) "paused" else "resumed"} by user"
+                )
+            }
+            .setNegativeButton("关闭", null)
+            .create()
+        dialog.setOnDismissListener { handler.removeCallbacks(refresh) }
+        dialog.show()
+        handler.post(refresh)
+    }
+
+    private fun resourceStatusText(): String {
+        val (count, bytes) = BackgroundDownloader.cacheStats(this)
+        val sb = StringBuilder()
+        sb.append("已缓存：$count 个文件，")
+        sb.append(String.format("%.1f MB", bytes / 1048576.0))
+        sb.append("\n状态：${BackgroundDownloader.phase}")
+        if (BackgroundDownloader.paused && !BackgroundDownloader.finished) {
+            sb.append("（已暂停）")
+        }
+        val total = BackgroundDownloader.total.get()
+        if (total > 0) {
+            sb.append(
+                "\n后台补齐：${BackgroundDownloader.done.get()}/$total" +
+                    "（失败 ${BackgroundDownloader.failed.get()}）"
+            )
+            val current = BackgroundDownloader.currentFile
+            if (current.isNotEmpty() && !BackgroundDownloader.finished) {
+                sb.append("\n正在下载：$current")
+            }
+        }
+        sb.append("\n\n首次进入会预下载启动包+主城常用包；其余功能模块在后台自动补齐，缓存保留在手机本地，覆盖更新不清。")
+        return sb.toString()
+    }
+
+    private fun confirmRestart() {
+        AlertDialog.Builder(this)
+            .setTitle("重连/重启播放器")
+            .setMessage(
+                "游戏卡住不动（比如加载条长时间 0%）时用这个：重启播放器重新连接，资源缓存和存档都保留，不用重新下载。"
+            )
+            .setPositiveButton("重启") { _, _ -> restartPlayer() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * Full process restart back into MainActivity (which relaunches
+     * the player with a fresh sign/sid). The cache and SharedObjects
+     * live on disk, so nothing is lost; this is the cure for
+     * socket-level stalls the fetcher cannot see.
+     */
+    private fun restartPlayer() {
+        ShellLog.append(this, "Restarting player by user request (shell menu)")
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarm = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarm.set(
+            AlarmManager.ELAPSED_REALTIME,
+            SystemClock.elapsedRealtime() + 150,
+            pending
+        )
+        finishAffinity()
+        exitProcess(0)
     }
 
     // Used by Rust
@@ -345,6 +478,10 @@ class PlayerActivity : GameActivity() {
     }
 
     companion object {
+        private const val MENU_RESOURCES = 1
+        private const val MENU_RESTART = 2
+        private const val MENU_GAME = 3
+        private const val MENU_EXIT = 4
         private const val TAG = "JinglingpaiShell"
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +

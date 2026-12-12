@@ -21,6 +21,15 @@
 // are fetched from the official site at runtime into the cache;
 // nothing game-related ships in the APK.
 //
+// v7: the pre-download set also covers the main-city pack (about
+// 13-16 MB total): the UI resource packs, the central plaza map,
+// and the game's own "common panels" modules (the head of
+// cache_modules.xml inside data.bin, verified on the official
+// site). Entering the city no longer fetches those one by one.
+// The remaining ~650 modules are filled in afterwards by the
+// shell's background downloader (Kotlin side), which parses the
+// module list from the cached data.bin at runtime.
+//
 // Every step is trace()d (the shell writes trace.log to the app's
 // external files dir) and recorded for an on-stage diagnostic overlay.
 // The overlay NEVER shows on its own -- not at startup, not on error;
@@ -178,7 +187,7 @@ class Host extends Sprite {
             addChild(field);
         }
 
-        log("host start (jinglingpai shell 1.5-jlp)");
+        log("host start (jinglingpai shell 1.6-jlp)");
 
         if (stage != null) {
             begin();
@@ -407,6 +416,27 @@ class Host extends Sprite {
                 "resource/data.bin", "resource/task.bin"
             ]) add(path);
         }
+        // v7 main-city pack: UI resource packs, central plaza map,
+        // and the common panels the city opens right away (head of
+        // the game's cache_modules.xml "common panels" list; paths
+        // and sizes verified on the official site 2026-12-12). Only
+        // names live here -- the files themselves are fetched from
+        // the official site into the on-device cache at runtime.
+        for (path in [
+            "resource/asset.swf", "resource/background.swf",
+            "resource/surface.swf", "resource/tips.swf",
+            "resource/window.swf", "resource/map/swf/1.swf"
+        ]) add(path);
+        for (name in [
+            "TopIconModule", "RightIconModule", "UserModule",
+            "MenuModule", "HintModule", "InfoModule", "ChatModule",
+            "BuffModule", "PetModule", "SpecialTaticModule",
+            "BattleModule", "BattleResultModule", "BattleVSModule",
+            "EatExpModule", "MapModule", "MailModule",
+            "MarketModule", "MessageModule", "ActivityModule",
+            "OnlineAwardModule", "ThankSignModule", "ArenaModule",
+            "LoginRewardModule"
+        ]) add("dll/module/" + name + ".swf");
         preloadQueue = list;
     }
 
@@ -426,7 +456,15 @@ class Host extends Sprite {
             case "dll/ClientBattleDLL.swf": 2377730;
             case "resource/data.bin": 1271393;
             case "resource/task.bin": 482275;
-            default: 300000;
+            case "resource/asset.swf": 116486;
+            case "resource/background.swf": 175118;
+            case "resource/surface.swf": 160765;
+            case "resource/tips.swf": 326454;
+            case "resource/window.swf": 21117;
+            case "resource/map/swf/1.swf": 2145709;
+            default:
+                StringTools.startsWith(path, "dll/module/")
+                    ? 200000 : 300000;
         }
     }
 

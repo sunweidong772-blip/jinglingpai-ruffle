@@ -164,11 +164,21 @@ async fn run(app: AndroidApp) {
 
     while !quit {
         let mut needs_redraw = false;
+        // v16: compute the poll timeout from *now*, not from
+        // last_frame_time. The old formula could yield a zero timeout
+        // whenever time_til_next_frame() was 0, spinning the loop at
+        // ~50k ticks/sec with dt≈0 (v15 trace: ticks_delta≈270k/5s,
+        // needs_render=false) and starving frame advancement, so
+        // Loader complete events (fired from run_exit_frame) never
+        // arrived and the game busy-waited forever at battle load.
+        // Clamp to [1ms, 100ms] so we always sleep a little and dt
+        // stays real.
         app.poll_events(
             Some(
                 next_frame_time
-                    .and_then(|next| next.checked_duration_since(last_frame_time))
-                    .unwrap_or_else(|| Duration::from_millis(100)),
+                    .and_then(|next| next.checked_duration_since(Instant::now()))
+                    .unwrap_or_else(|| Duration::from_millis(100))
+                    .clamp(Duration::from_millis(1), Duration::from_millis(100)),
             ),
             |event| {
                 match event {

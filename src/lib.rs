@@ -163,6 +163,7 @@ async fn run(app: AndroidApp) {
         .expect("JNI calls on the main thread must succeed");
 
     while !quit {
+        let loop_start = Instant::now();
         let mut needs_redraw = false;
         // v16: compute the poll timeout from *now*, not from
         // last_frame_time. The old formula could yield a zero timeout
@@ -780,6 +781,20 @@ async fn run(app: AndroidApp) {
                     player.render();
                 }
             }
+        }
+
+        // v17: hard-throttle the event loop to ~120Hz. v16's poll
+        // timeout clamp was not enough: async task wakeups make
+        // poll_events return immediately, so the loop still spun at
+        // ~50k ticks/sec with dt sliced to microseconds (v16 trace:
+        // ticks_delta 205k-443k/5s after pet/fight/570.swf loaded,
+        // needs_render=false), starving timers/frame callbacks the
+        // battle queue waits on. Sleep out the remainder of an 8ms
+        // period so dt stays real and tick rate stays sane.
+        let elapsed = loop_start.elapsed();
+        let min_period = Duration::from_millis(8);
+        if elapsed < min_period {
+            std::thread::sleep(min_period - elapsed);
         }
     }
 

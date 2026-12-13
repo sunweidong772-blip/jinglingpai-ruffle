@@ -196,7 +196,7 @@ class Host extends Sprite {
             addChild(field);
         }
 
-        log("host start (jinglingpai shell 1.15-jlp)");
+        log("host start (jinglingpai shell 1.16-jlp)");
 
         if (stage != null) {
             begin();

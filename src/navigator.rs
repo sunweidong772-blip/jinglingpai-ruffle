@@ -98,6 +98,18 @@ const CACHE_HIT_DELAY: Duration = Duration::from_millis(30);
 /// in the same frame as the load request.
 const CACHE_CHUNK: usize = 64 * 1024;
 const CACHE_CHUNK_DELAY: Duration = Duration::from_millis(12);
+/// v12: network-direct SWFs larger than this are delivered at
+/// the v8 paced rhythm. v11 battle entry hung right after the
+/// 1.2 MB fight.swf was delivered in 5 unpaced 256 KB chunks
+/// with no further request and no battle-socket connect -- a
+/// lost Loader complete callback is one of the suspects, and
+/// pacing large SWFs (only) excludes it with a small regression
+/// surface. Small files keep instant delivery.
+const LARGE_SWF_PACE_BYTES: usize = 512 * 1024;
+/// v12: socket heartbeat log interval (rx/tx deltas), so a
+/// hung battle entry shows whether the battle request was sent
+/// and whether any server push arrived.
+const SOCKET_HEARTBEAT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct AndroidNavigatorInterface;
@@ -1006,7 +1018,21 @@ impl FetchContext {
             DownloadedBody::Buffered(bytes) => {
                 // v9: pace an empty body like a cache hit so its
                 // resolve+complete keeps network-like timing.
-                let paced = bytes.is_empty();
+                // v12: also pace large network-direct SWFs (see
+                // LARGE_SWF_PACE_BYTES; fight.swf battle hang).
+                let paced = bytes.is_empty()
+                    || (bytes.len() > LARGE_SWF_PACE_BYTES
+                        && downloaded
+                            .final_url
+                            .split(['?', '#'])
+                            .next()
+                            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".swf")));
+                if paced && !bytes.is_empty() {
+                    self.log.log(format!(
+                        "DELIVER paced-large-swf bytes={}",
+                        bytes.len()
+                    ));
+                }
                 FetchOutcome::Buffered(BufferedResponse::new(
                     downloaded.final_url,
                     bytes,
@@ -1450,11 +1476,12 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         // battle-server connect failure is visible on the phone
         // (main server :12000 works, battle :30000 reportedly hangs).
         let sock_log = self.fetch.as_ref().map(|f| f.log.clone());
-        let slog = move |line: String| {
+        // v12: shared so read/write/heartbeat tasks can all log.
+        let slog: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line: String| {
             if let Some(log) = &sock_log {
                 log.log(line);
             }
-        };
+        });
         slog(format!("SOCKET connect {host}:{port} timeout={timeout:?}"));
 
         let future = Box::pin(async move {
@@ -1515,6 +1542,17 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
             let tx_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let rx_count = rx_total.clone();
             let tx_count = tx_total.clone();
+            // v12: per-recv/send lines + 5s heartbeat (byte counts
+            // only, never payload), to tell whether a battle
+            // request was sent / a server push arrived.
+            let addr = format!("{host}:{port}");
+            let slog_rx = slog.clone();
+            let addr_rx = addr.clone();
+            let slog_tx = slog.clone();
+            let addr_tx = addr.clone();
+            let slog_hb = slog.clone();
+            let rx_hb = rx_total.clone();
+            let tx_hb = tx_total.clone();
 
             let read = async move {
                 loop {
@@ -1526,7 +1564,12 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                             break;
                         }
                         Ok(read) => {
-                            rx_count.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+                            let total = rx_count
+                                .fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed)
+                                + read as u64;
+                            slog_rx(format!(
+                                "SOCKET rx {addr_rx} bytes={read} total={total}"
+                            ));
                             let buffer = buffer[..read].to_vec();
                             if !send_action(&sender, SocketAction::Data(handle, buffer)).await {
                                 return;
@@ -1554,7 +1597,12 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                                 return;
                             }
                             Ok(written) => {
-                                tx_count.fetch_add(written as u64, std::sync::atomic::Ordering::Relaxed);
+                                let total = tx_count
+                                    .fetch_add(written as u64, std::sync::atomic::Ordering::Relaxed)
+                                    + written as u64;
+                                slog_tx(format!(
+                                    "SOCKET tx {addr_tx} bytes={written} total={total}"
+                                ));
                                 let _ = pending_write.drain(..written);
                             }
                         }
@@ -1569,9 +1617,29 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 }
             };
 
+            // v12 heartbeat: one line every 5s with rx/tx deltas,
+            // including all-zero lines -- silence is the evidence.
+            let heartbeat = async move {
+                let mut last_rx = 0u64;
+                let mut last_tx = 0u64;
+                loop {
+                    tokio::time::sleep(SOCKET_HEARTBEAT).await;
+                    let rx = rx_hb.load(std::sync::atomic::Ordering::Relaxed);
+                    let tx = tx_hb.load(std::sync::atomic::Ordering::Relaxed);
+                    slog_hb(format!(
+                        "SOCKET heartbeat {addr} rx_delta={} tx_delta={} rx={rx} tx={tx}",
+                        rx - last_rx,
+                        tx - last_tx
+                    ));
+                    last_rx = rx;
+                    last_tx = tx;
+                }
+            };
+
             tokio::select! {
                 _ = read => {},
                 _ = write => {},
+                _ = heartbeat => {},
             }
             slog(format!(
                 "SOCKET closed {host}:{port} rx={} tx={}",

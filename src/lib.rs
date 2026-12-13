@@ -871,7 +871,9 @@ fn native_init(env: &mut Env, class: &JClass, crash_callback: &JObject) -> jni::
     let crash_callback = env.new_global_ref(crash_callback)?;
     let jvm = env.get_java_vm()?;
 
-    android_logger::init_once(
+    // v12: tee warn/error into trace.log as well as logcat, so
+    // ruffle_core/AVM failures are captured in a sendable file.
+    crate::trace::init_tee_logger(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
             .with_tag("ruffle")

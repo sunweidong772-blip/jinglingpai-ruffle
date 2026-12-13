@@ -98,14 +98,6 @@ const CACHE_HIT_DELAY: Duration = Duration::from_millis(30);
 /// in the same frame as the load request.
 const CACHE_CHUNK: usize = 64 * 1024;
 const CACHE_CHUNK_DELAY: Duration = Duration::from_millis(12);
-/// v12: network-direct SWFs larger than this are delivered at
-/// the v8 paced rhythm. v11 battle entry hung right after the
-/// 1.2 MB fight.swf was delivered in 5 unpaced 256 KB chunks
-/// with no further request and no battle-socket connect -- a
-/// lost Loader complete callback is one of the suspects, and
-/// pacing large SWFs (only) excludes it with a small regression
-/// surface. Small files keep instant delivery.
-const LARGE_SWF_PACE_BYTES: usize = 512 * 1024;
 /// v12: socket heartbeat log interval (rx/tx deltas), so a
 /// hung battle entry shows whether the battle request was sent
 /// and whether any server push arrived.
@@ -1018,21 +1010,13 @@ impl FetchContext {
             DownloadedBody::Buffered(bytes) => {
                 // v9: pace an empty body like a cache hit so its
                 // resolve+complete keeps network-like timing.
-                // v12: also pace large network-direct SWFs (see
-                // LARGE_SWF_PACE_BYTES; fight.swf battle hang).
-                let paced = bytes.is_empty()
-                    || (bytes.len() > LARGE_SWF_PACE_BYTES
-                        && downloaded
-                            .final_url
-                            .split(['?', '#'])
-                            .next()
-                            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".swf")));
-                if paced && !bytes.is_empty() {
-                    self.log.log(format!(
-                        "DELIVER paced-large-swf bytes={}",
-                        bytes.len()
-                    ));
-                }
+                // v13: v12's paced delivery for large network-
+                // direct SWFs is REMOVED -- on device it hung
+                // module loading at 0% 1/1 in both the main city
+                // and Miracle Road, worse than v11. Instant
+                // delivery (v11 behaviour) restored for all
+                // non-empty bodies.
+                let paced = bytes.is_empty();
                 FetchOutcome::Buffered(BufferedResponse::new(
                     downloaded.final_url,
                     bytes,

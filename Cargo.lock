@@ -160,7 +160,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 [[package]]
 name = "asc"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "anyhow",
 ]
@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "build_playerglobal"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "asc",
  "clap",
@@ -1112,7 +1112,7 @@ dependencies = [
 [[package]]
 name = "flv-rs"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "bitflags 2.13.2",
  "thiserror 2.0.21",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "naga-agal"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "bitflags 2.13.2",
  "naga",
@@ -2061,7 +2061,7 @@ dependencies = [
 [[package]]
 name = "naga-pixelbender"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "anyhow",
  "naga",
@@ -2436,7 +2436,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pixel_bender"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "byteorder",
  "num-derive",
@@ -2802,7 +2802,7 @@ dependencies = [
 [[package]]
 name = "ruffle_common"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "fnv",
  "gc-arena",
@@ -2820,7 +2820,7 @@ dependencies = [
 [[package]]
 name = "ruffle_core"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "async-channel",
  "bitflags 2.13.2",
@@ -2848,6 +2848,7 @@ dependencies = [
  "indexmap",
  "itertools",
  "jpegxr",
+ "log",
  "lzma-rs",
  "memchr",
  "naga-agal",
@@ -2884,7 +2885,7 @@ dependencies = [
 [[package]]
 name = "ruffle_frontend_utils"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2905,7 +2906,7 @@ dependencies = [
 [[package]]
 name = "ruffle_macros"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2915,7 +2916,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "byteorder",
  "enum-map",
@@ -2945,7 +2946,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render_wgpu"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "bytemuck",
  "enum-map",
@@ -2969,7 +2970,7 @@ dependencies = [
 [[package]]
 name = "ruffle_video"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "ruffle_render",
  "slotmap",
@@ -2980,7 +2981,7 @@ dependencies = [
 [[package]]
 name = "ruffle_video_software"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "flate2",
  "h263-rs",
@@ -2999,7 +3000,7 @@ dependencies = [
 [[package]]
 name = "ruffle_wstr"
 version = "0.8.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 
 [[package]]
 name = "rustc-demangle"
@@ -3390,7 +3391,7 @@ dependencies = [
 [[package]]
 name = "swf"
 version = "0.4.0"
-source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=2a699ab87f83d78ca5f4f13f11186a6d8cc548c4#2a699ab87f83d78ca5f4f13f11186a6d8cc548c4"
+source = "git+https://github.com/sunweidong772-blip/ruffle.git?rev=4fe8da219a8dc5ea9a4fc8488532443878dc5505#4fe8da219a8dc5ea9a4fc8488532443878dc5505"
 dependencies = [
  "bitflags 2.13.2",
  "bitter",

@@ -35,8 +35,8 @@ ndk = { version = "0.9.0", features = ["audio"] }
 # Have to follow Ruffle with this.
 wgpu = "30.0.1"
 
-ruffle_common = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "2a699ab87f83d78ca5f4f13f11186a6d8cc548c4" }
-ruffle_core = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "2a699ab87f83d78ca5f4f13f11186a6d8cc548c4", features = [
+ruffle_common = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "4fe8da219a8dc5ea9a4fc8488532443878dc5505" }
+ruffle_core = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "4fe8da219a8dc5ea9a4fc8488532443878dc5505", features = [
     "audio",
     "symphonia",
     "mp3",
@@ -45,9 +45,9 @@ ruffle_core = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = 
     "default_compatibility_rules",
     "default_font",
 ] }
-ruffle_render_wgpu = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "2a699ab87f83d78ca5f4f13f11186a6d8cc548c4" }
-ruffle_video_software = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "2a699ab87f83d78ca5f4f13f11186a6d8cc548c4" }
-ruffle_frontend_utils = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "2a699ab87f83d78ca5f4f13f11186a6d8cc548c4", default-features = false, features = ["fs", "navigator", "rustls-tls"] }
+ruffle_render_wgpu = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "4fe8da219a8dc5ea9a4fc8488532443878dc5505" }
+ruffle_video_software = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "4fe8da219a8dc5ea9a4fc8488532443878dc5505" }
+ruffle_frontend_utils = { git = "https://github.com/sunweidong772-blip/ruffle.git", rev = "4fe8da219a8dc5ea9a4fc8488532443878dc5505", default-features = false, features = ["fs", "navigator", "rustls-tls"] }
 
 log = "0.4.32"
 

@@ -133,6 +133,8 @@ async fn run(app: AndroidApp) {
     let mut tick_count: u64 = 0;
     let mut tick_heartbeat_at = Instant::now();
     let mut tick_heartbeat_count: u64 = 0;
+    let mut tasks_drained_total: u64 = 0;
+    let mut tasks_heartbeat_count: u64 = 0;
     let mut quit = false;
     let (sender, receiver) = mpsc::channel::<RuffleEvent>();
     let mut native_window: Option<ndk::native_window::NativeWindow> = None;
@@ -688,6 +690,7 @@ async fn run(app: AndroidApp) {
         // throttle keeps tick dt real. Cap the drain so a task that
         // endlessly re-queues itself cannot lock the loop forever.
         let mut drained = 0u32;
+        // v19: count drained async tasks for heartbeat diagnostics.
         loop {
             drained += 1;
             if drained > 4096 {
@@ -701,6 +704,7 @@ async fn run(app: AndroidApp) {
                 // happens implicitly on drop).
                 if let Some(player) = playerbox.as_ref() {
                     if *task.0.metadata() == player.id {
+                        tasks_drained_total += 1;
                         task.0.run();
                     }
                 }
@@ -771,12 +775,15 @@ async fn run(app: AndroidApp) {
                     // an event that never arrives (ticks normal).
                     if new_time.duration_since(tick_heartbeat_at).as_secs() >= 5 {
                         log::warn!(
-                            "TICK heartbeat ticks_delta={} ticks_total={} last_dt_ms={:.1} needs_render={}",
+                            "TICK heartbeat ticks_delta={} ticks_total={} last_dt_ms={:.1} needs_render={} tasks_delta={} is_playing={}",
                             tick_count - tick_heartbeat_count,
                             tick_count,
                             dt as f64 / 1000.0,
-                            player.needs_render()
+                            player.needs_render(),
+                            tasks_drained_total - tasks_heartbeat_count,
+                            player.is_playing()
                         );
+                        tasks_heartbeat_count = tasks_drained_total;
                         tick_heartbeat_at = new_time;
                         tick_heartbeat_count = tick_count;
                     }

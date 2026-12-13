@@ -1446,6 +1446,16 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
 
         let socket_mode = self.socket_mode;
         let interface = self.interface.clone();
+        // Jinglingpai v11: socket lifecycle goes to fetch.log so a
+        // battle-server connect failure is visible on the phone
+        // (main server :12000 works, battle :30000 reportedly hangs).
+        let sock_log = self.fetch.as_ref().map(|f| f.log.clone());
+        let slog = move |line: String| {
+            if let Some(log) = &sock_log {
+                log.log(line);
+            }
+        };
+        slog(format!("SOCKET connect {host}:{port} timeout={timeout:?}"));
 
         let future = Box::pin(async move {
             match socket_mode {
@@ -1472,12 +1482,18 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
             .await
             {
                 Err(_) => {
+                    slog(format!("SOCKET timeout {host}:{port}"));
                     log::warn!("Connection to {host}:{port} timed out");
                     let action = SocketAction::Connect(handle, ConnectionState::TimedOut);
                     let _ = send_action(&sender, action).await;
                     return;
                 }
                 Ok(Ok(stream)) => {
+                    let _ = stream.set_nodelay(true);
+                    slog(format!(
+                        "SOCKET connected {host}:{port} local={:?}",
+                        stream.local_addr().ok()
+                    ));
                     let action = SocketAction::Connect(handle, ConnectionState::Connected);
                     if !send_action(&sender, action).await {
                         return;
@@ -1485,6 +1501,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                     stream
                 }
                 Ok(Err(err)) => {
+                    slog(format!("SOCKET failed {host}:{port} error={err}"));
                     log::warn!("Failed to connect to {host}:{port}, error: {err}");
                     let action = SocketAction::Connect(handle, ConnectionState::Failed);
                     let _ = send_action(&sender, action).await;
@@ -1494,6 +1511,10 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
 
             let sender2 = sender.clone();
             let (mut read, mut write) = stream.split();
+            let rx_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let tx_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let rx_count = rx_total.clone();
+            let tx_count = tx_total.clone();
 
             let read = async move {
                 loop {
@@ -1505,6 +1526,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                             break;
                         }
                         Ok(read) => {
+                            rx_count.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
                             let buffer = buffer[..read].to_vec();
                             if !send_action(&sender, SocketAction::Data(handle, buffer)).await {
                                 return;
@@ -1532,6 +1554,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                                 return;
                             }
                             Ok(written) => {
+                                tx_count.fetch_add(written as u64, std::sync::atomic::Ordering::Relaxed);
                                 let _ = pending_write.drain(..written);
                             }
                         }
@@ -1550,6 +1573,11 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 _ = read => {},
                 _ = write => {},
             }
+            slog(format!(
+                "SOCKET closed {host}:{port} rx={} tx={}",
+                rx_total.load(std::sync::atomic::Ordering::Relaxed),
+                tx_total.load(std::sync::atomic::Ordering::Relaxed)
+            ));
 
             if let Err(e) = stream.shutdown().await {
                 log::warn!("Failed to shutdown write half of TcpStream: {e}");

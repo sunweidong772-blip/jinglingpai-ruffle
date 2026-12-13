@@ -414,6 +414,89 @@ async fn run(app: AndroidApp) {
                                 let player = &playerbox.as_ref().unwrap().player;
                                 let mut player_lock = player.lock().unwrap();
 
+                                // Jinglingpai v11: register the Android
+                                // system CJK font as device font. The
+                                // bundled default_font (Noto Sans subset)
+                                // has no Chinese glyphs, so dynamic text
+                                // (story dialogue) rendered blank on
+                                // device. Map the family names Chinese
+                                // Flash games commonly request onto the
+                                // system CJK face; data is Arc-shared.
+                                {
+                                    use ruffle_core::backend::ui::FontDefinition;
+                                    use ruffle_core::font::{DefaultFont, FontFileData};
+                                    use std::sync::Arc;
+                                    let candidates = [
+                                        "/system/fonts/NotoSansCJK-Regular.ttc",
+                                        "/system/fonts/NotoSansCJK.ttc",
+                                        "/system/fonts/DroidSansFallback.ttf",
+                                        "/system/fonts/NotoSansSC-Regular.otf",
+                                    ];
+                                    let mut registered = false;
+                                    for path in candidates {
+                                        if let Ok(data) = std::fs::read(path) {
+                                            let shared: Arc<dyn AsRef<[u8]>> =
+                                                Arc::new(data);
+                                            // TTC face order for NotoSansCJK:
+                                            // JP, KR, SC, TC, HK -> SC = 2.
+                                            let index = if path.ends_with(".ttc") {
+                                                2
+                                            } else {
+                                                0
+                                            };
+                                            for name in [
+                                                "Noto Sans CJK SC",
+                                                "Microsoft YaHei",
+                                                "SimSun",
+                                                "SimHei",
+                                                "NSimSun",
+                                                "FangSong",
+                                                "KaiTi",
+                                                "Arial",
+                                                "_sans",
+                                            ] {
+                                                player_lock.register_device_font(
+                                                    FontDefinition::FontFile {
+                                                        name: name.into(),
+                                                        is_bold: false,
+                                                        is_italic: false,
+                                                        data: FontFileData::new_shared(
+                                                            shared.clone(),
+                                                        ),
+                                                        index,
+                                                    },
+                                                );
+                                            }
+                                            let names = vec![
+                                                "Noto Sans CJK SC".to_string(),
+                                                "Noto Sans".to_string(),
+                                            ];
+                                            player_lock.set_default_font(
+                                                DefaultFont::Sans,
+                                                names.clone(),
+                                            );
+                                            player_lock.set_default_font(
+                                                DefaultFont::Serif,
+                                                names.clone(),
+                                            );
+                                            player_lock.set_default_font(
+                                                DefaultFont::Typewriter,
+                                                names,
+                                            );
+                                            log::info!(
+                                                "Registered system CJK device font from {path} index {index}"
+                                            );
+                                            registered = true;
+                                            break;
+                                        }
+                                    }
+                                    if !registered {
+                                        log::warn!(
+                                            "No system CJK font found; Chinese dynamic text may be blank"
+                                        );
+                                    }
+                                }
+
                                 if let Some(bytes) = bytes {
                                     // Local root movie bytes (route A: the
                                     // bundled host.swf). Its identity URL

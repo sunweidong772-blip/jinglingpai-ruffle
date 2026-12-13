@@ -678,8 +678,23 @@ async fn run(app: AndroidApp) {
             },
         );
 
-        match receiver.try_recv() {
-            Err(_) => {}
+        // v18: drain ALL pending events per iteration. The old code
+        // handled exactly one receiver event per loop, so async task
+        // throughput equalled loop rate: at the ~50kHz busy-spin the
+        // queue drained fine, but v17's 120Hz throttle capped task
+        // completion at 120/sec and module loading starved (device:
+        // main-city module load stuck 0% 1/1). Draining the queue
+        // each iteration keeps task throughput unbounded while the
+        // throttle keeps tick dt real. Cap the drain so a task that
+        // endlessly re-queues itself cannot lock the loop forever.
+        let mut drained = 0u32;
+        loop {
+            drained += 1;
+            if drained > 4096 {
+                break;
+            }
+            match receiver.try_recv() {
+            Err(_) => break,
             Ok(RuffleEvent::TaskPoll(task)) => {
                 // Only run the task if it matches our current player;
                 // otherwise it is stale, and should be cancelled (which
@@ -738,6 +753,7 @@ async fn run(app: AndroidApp) {
                     })
                     .unwrap();
                 }
+            }
             }
         }
 

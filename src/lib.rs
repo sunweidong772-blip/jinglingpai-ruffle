@@ -42,7 +42,7 @@ use ruffle_core::{
     backend::navigator::OwnedFuture,
     events::{LogicalKey, MouseButton, PlayerEvent},
     tag_utils::SwfMovieData,
-    Player, PlayerBuilder, ViewportDimensions,
+    Player, PlayerBuilder, PlayerMode, ViewportDimensions,
 };
 use ruffle_frontend_utils::backends::storage::DiskStorageBackend;
 use ruffle_frontend_utils::content::PlayingContent;
@@ -129,6 +129,10 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for AndroidExecutor {
 async fn run(app: AndroidApp) {
     let mut last_frame_time = Instant::now();
     let mut next_frame_time = Some(Instant::now());
+    // v14 diagnostics: tick heartbeat (see tick site below).
+    let mut tick_count: u64 = 0;
+    let mut tick_heartbeat_at = Instant::now();
+    let mut tick_heartbeat_count: u64 = 0;
     let mut quit = false;
     let (sender, receiver) = mpsc::channel::<RuffleEvent>();
     let mut native_window: Option<ndk::native_window::NativeWindow> = None;
@@ -399,6 +403,10 @@ async fn run(app: AndroidApp) {
                                 playerbox = Some(ActivePlayer {
                                     id: player_id,
                                     player: PlayerBuilder::new()
+                                            // v14: Debug mode so uncaught AVM2
+                                            // errors are traced to trace.log
+                                            // (Release mode swallows them).
+                                            .with_player_mode(PlayerMode::Debug)
                                             .with_renderer(renderer)
                                             .with_audio(AAudioAudioBackend::new().unwrap())
                                             .with_storage(Box::new(DiskStorageBackend::new(android_storage_dir.clone())))
@@ -444,6 +452,11 @@ async fn run(app: AndroidApp) {
                                             } else {
                                                 0
                                             };
+                                            // v14: also register bold/italic
+                                            // variants (same face; v13 trace
+                                            // showed bold lookups missing) and
+                                            // the extra family names the game
+                                            // requested.
                                             for name in [
                                                 "Noto Sans CJK SC",
                                                 "Microsoft YaHei",
@@ -453,19 +466,33 @@ async fn run(app: AndroidApp) {
                                                 "FangSong",
                                                 "KaiTi",
                                                 "Arial",
+                                                "Arial Black",
+                                                "Arial Bold",
+                                                "Helvetica",
+                                                "Times New Roman",
+                                                "宋体",
                                                 "_sans",
+                                                "_serif",
+                                                "_typewriter",
                                             ] {
-                                                player_lock.register_device_font(
-                                                    FontDefinition::FontFile {
-                                                        name: name.into(),
-                                                        is_bold: false,
-                                                        is_italic: false,
-                                                        data: FontFileData::new_shared(
-                                                            shared.clone(),
-                                                        ),
-                                                        index,
-                                                    },
-                                                );
+                                                for (is_bold, is_italic) in [
+                                                    (false, false),
+                                                    (true, false),
+                                                    (false, true),
+                                                    (true, true),
+                                                ] {
+                                                    player_lock.register_device_font(
+                                                        FontDefinition::FontFile {
+                                                            name: name.into(),
+                                                            is_bold,
+                                                            is_italic,
+                                                            data: FontFileData::new_shared(
+                                                                shared.clone(),
+                                                            ),
+                                                            index,
+                                                        },
+                                                    );
+                                                }
                                             }
                                             let names = vec![
                                                 "Noto Sans CJK SC".to_string(),
@@ -710,6 +737,22 @@ async fn run(app: AndroidApp) {
             if let Some(player) = playerbox.as_ref() {
                 if let Ok(mut player) = player.player.lock() {
                     player.tick(FloatDuration::from_millis(dt as f64 / 1000.0));
+                    tick_count += 1;
+                    // v14: 5s tick heartbeat to trace.log (warn tees
+                    // there). Distinguishes an AVM freeze (ticks stop
+                    // or dt explodes) from the game idly waiting on
+                    // an event that never arrives (ticks normal).
+                    if new_time.duration_since(tick_heartbeat_at).as_secs() >= 5 {
+                        log::warn!(
+                            "TICK heartbeat ticks_delta={} ticks_total={} last_dt_ms={:.1} needs_render={}",
+                            tick_count - tick_heartbeat_count,
+                            tick_count,
+                            dt as f64 / 1000.0,
+                            player.needs_render()
+                        );
+                        tick_heartbeat_at = new_time;
+                        tick_heartbeat_count = tick_count;
+                    }
                     next_frame_time = Some(new_time + player.time_til_next_frame());
                     needs_redraw = player.needs_render();
                     let audio =

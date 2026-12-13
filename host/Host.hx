@@ -30,6 +30,15 @@
 // shell's background downloader (Kotlin side), which parses the
 // module list from the cached data.bin at runtime.
 //
+// v10 (network-direct): cache-hit delivery hung the load chain
+// even with pacing (v8/v9 poster screen), while plain network
+// delivery entered the city (v6). The navigator therefore never
+// serves from cache, which makes pre-download pointless -- it
+// would only burn bandwidth competing with the game's own load
+// chain. The host now hands over to the game immediately; the
+// preload code below is kept (unreached) for a possible return
+// to cache delivery, and the on-device cache is left untouched.
+//
 // Every step is trace()d (the shell writes trace.log to the app's
 // external files dir) and recorded for an on-stage diagnostic overlay.
 // The overlay NEVER shows on its own -- not at startup, not on error;
@@ -187,7 +196,7 @@ class Host extends Sprite {
             addChild(field);
         }
 
-        log("host start (jinglingpai shell 1.8-jlp)");
+        log("host start (jinglingpai shell 1.9-jlp)");
 
         if (stage != null) {
             begin();
@@ -292,7 +301,13 @@ class Host extends Sprite {
 
         // Origin (scheme://host/) that startup resources hang off.
         baseOrigin = originOf(gameUrl);
-        startPreload();
+        // v10 network-direct: no pre-download (the navigator
+        // never serves from cache, so warming it only competes
+        // for bandwidth). Hand over to the game immediately,
+        // like the v6 first run that entered the city.
+        preloadFinished = true;
+        log("preload disabled (v10 network-direct); loading game directly");
+        loadGame(gameUrl);
     }
 
     function originOf(url:String):String {

@@ -1,5 +1,5 @@
 //! Jinglingpai navigator backend (v6; used-resources list in v7;
-//! paced cache delivery in v8).
+//! paced cache delivery in v8; network-direct in v10).
 //!
 //! Replaces the upstream `ExternalNavigatorBackend`, which had no HTTP
 //! disk cache, no request timeouts, no retries and no fetch logging.
@@ -31,7 +31,16 @@
 //!     fine). Cache hits now mimic network timing: a short delay
 //!     before the response, then progress chunks at a paced rhythm,
 //!     and every waiter gets its own progress+complete sequence
-//!     (the per-key lock merges only the download, never delivery).
+//!     (the per-key lock merges only the download, never delivery),
+//!   * network-direct delivery (v10): even paced, cache-hit
+//!     delivery still hung the load chain on the poster screen
+//!     (v9), while plain network delivery entered the city (v6).
+//!     Cacheable GETs therefore skip the cache lookup entirely
+//!     and always download from the official site, exactly like a
+//!     v6 first run. Responses are still written to the cache
+//!     (empty/bad-magic bodies excepted) and the on-device cache
+//!     is kept, so re-enabling cache reads later is a small diff;
+//!     fetch.log marks these `cache=network-direct`.
 //!
 //! Game resources are downloaded from the official site at runtime
 //! into the on-device cache only; nothing game-related ships in the
@@ -353,6 +362,7 @@ impl HttpCache {
     /// invalidated on sight -- before v8 a 0-byte 200 from the
     /// official site (ChatModule.swf) was cached as a success and
     /// would otherwise occupy the slot forever.
+    #[allow(dead_code)] // v10: cache reads disabled, kept for re-enable
     fn lookup(&self, key: &str, url: &Url) -> Option<(CacheMeta, Vec<u8>)> {
         let meta_text = std::fs::read_to_string(self.meta_path(key)).ok()?;
         let meta = CacheMeta::from_text(&meta_text)?;
@@ -392,6 +402,7 @@ impl HttpCache {
         self.enforce_cap();
     }
 
+    #[allow(dead_code)] // v10: cache reads disabled, kept for re-enable
     fn touch(&self, key: &str, meta: &mut CacheMeta) {
         let now = now_secs();
         meta.fetched_at = now;
@@ -399,6 +410,7 @@ impl HttpCache {
         let _ = std::fs::write(self.meta_path(key), meta.to_text());
     }
 
+    #[allow(dead_code)] // v10: cache reads disabled, kept for re-enable
     fn note_access(&self, key: &str, meta: &CacheMeta) {
         // Throttle accessed_at rewrites to once an hour per entry.
         if now_secs().saturating_sub(meta.accessed_at) > 3600 {
@@ -500,6 +512,7 @@ fn is_cacheable(url: &Url) -> bool {
         .any(|ext| path.ends_with(ext))
 }
 
+#[allow(dead_code)] // v10: cache reads disabled, kept for re-enable
 fn ttl_for(url: &Url) -> u64 {
     let basename = url
         .path()
@@ -878,50 +891,23 @@ impl FetchContext {
             return Ok(self.into_response(downloaded));
         }
 
+        // v10 network-direct: never serve from the disk cache.
+        // Paced cache-hit delivery (v8/v9) still hung the load
+        // chain on the poster screen, while network delivery
+        // entered the city (v6 first run), so cacheable GETs go
+        // straight to the official site like a cold cache. The
+        // response is still stored (see store_and_respond) and
+        // the existing on-device cache is left untouched. The
+        // per-key lock stays: it serialises concurrent requests
+        // for the same URL (each then downloads its own copy and
+        // gets its own progress+complete sequence) and keeps
+        // same-key cache writes from racing.
         let key = HttpCache::key_for(&url);
         let lock = self.cache.lock_for(&key);
         let _guard = lock.lock().await;
 
-        if let Some((mut meta, bytes)) = self.cache.lookup(&key, &url) {
-            let age = now_secs().saturating_sub(meta.fetched_at);
-            if age <= ttl_for(&url) {
-                self.used.record(&url);
-                self.cache.note_access(&key, &meta);
-                self.log.log(format!(
-                    "GET {} cache=hit-fresh bytes={} age_s={age} result=ok",
-                    redact(&url),
-                    bytes.len()
-                ));
-                return Ok(self.serve_cached(&url, &meta, bytes).await);
-            }
-            // Stale: revalidate. On 304 or any network failure, keep
-            // serving the cached copy -- a stale resource beats a
-            // hung load chain.
-            match self
-                .download(&url, method, &headers, &body, Some(&meta))
-                .await
-            {
-                Err(FetchFailure::NotModified) => {
-                    self.used.record(&url);
-                    self.cache.touch(&key, &mut meta);
-                    return Ok(self.serve_cached(&url, &meta, bytes).await);
-                }
-                Ok(downloaded) => {
-                    return Ok(self.store_and_respond(&key, &url, downloaded));
-                }
-                Err(_) => {
-                    self.used.record(&url);
-                    self.log.log(format!(
-                        "GET {} cache=hit-stale-served bytes={} age_s={age} result=ok",
-                        redact(&url),
-                        bytes.len()
-                    ));
-                    return Ok(self.serve_cached(&url, &meta, bytes).await);
-                }
-            }
-        }
-
-        self.log.log(format!("GET {} cache=miss", redact(&url)));
+        self.log
+            .log(format!("GET {} cache=network-direct", redact(&url)));
         let downloaded = self
             .download(&url, method, &headers, &body, None)
             .await
@@ -948,6 +934,7 @@ impl FetchContext {
     /// concurrent request waits and then gets its own hit and its
     /// own progress+complete sequence -- downloads merge,
     /// delivery never does.
+    #[allow(dead_code)] // v10: cache reads disabled, kept for re-enable
     async fn serve_cached(&self, url: &Url, meta: &CacheMeta, bytes: Vec<u8>) -> FetchOutcome {
         tokio::time::sleep(CACHE_HIT_DELAY).await;
         FetchOutcome::Buffered(BufferedResponse::new(

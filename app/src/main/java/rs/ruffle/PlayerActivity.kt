@@ -352,11 +352,13 @@ class PlayerActivity : GameActivity() {
             "PlayerActivity created (host=" +
                 "${intent.getBooleanExtra("jinglingpaiHost", false)})"
         )
-        // v7: fill the resource cache in the background (used
-        // resources first, then all 676 modules from data.bin).
-        if (intent.getBooleanExtra("jinglingpaiHost", false)) {
-            BackgroundDownloader.start(this)
-        }
+        // v10 network-direct: the navigator never serves from
+        // cache, so the v7 background fill-in would only burn
+        // bandwidth competing with the game's own load chain.
+        // It stays disabled; the on-device cache is kept as-is.
+        // if (intent.getBooleanExtra("jinglingpaiHost", false)) {
+        //     BackgroundDownloader.start(this)
+        // }
     }
 
     private fun showShellMenu(anchor: View) {
@@ -378,9 +380,10 @@ class PlayerActivity : GameActivity() {
     }
 
     /**
-     * Resource cache status: cached file count/size, background
-     * fill-in progress, pause/resume. Refreshes once a second
-     * while open.
+     * Resource cache status: cached file count/size. v10
+     * network-direct disables pre-download and background
+     * fill-in, so this only reports the kept on-device cache.
+     * Refreshes once a second while open.
      */
     private fun showResourceDialog() {
         val textView = TextView(this).apply {
@@ -396,16 +399,9 @@ class PlayerActivity : GameActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("资源下载")
             .setView(textView)
-            .setPositiveButton(
-                if (BackgroundDownloader.paused) "继续下载" else "暂停下载"
-            ) { _, _ ->
-                BackgroundDownloader.paused = !BackgroundDownloader.paused
-                ShellLog.append(
-                    this,
-                    "bg-download ${if (BackgroundDownloader.paused) "paused" else "resumed"} by user"
-                )
-            }
-            .setNegativeButton("关闭", null)
+            // v10 network-direct: background fill-in is disabled,
+            // so there is nothing to pause or resume.
+            .setPositiveButton("关闭", null)
             .create()
         dialog.setOnDismissListener { handler.removeCallbacks(refresh) }
         dialog.show()
@@ -415,25 +411,14 @@ class PlayerActivity : GameActivity() {
     private fun resourceStatusText(): String {
         val (count, bytes) = BackgroundDownloader.cacheStats(this)
         val sb = StringBuilder()
-        sb.append("已缓存：$count 个文件，")
+        sb.append("本地缓存：$count 个文件，")
         sb.append(String.format("%.1f MB", bytes / 1048576.0))
-        sb.append("\n状态：${BackgroundDownloader.phase}")
-        if (BackgroundDownloader.paused && !BackgroundDownloader.finished) {
-            sb.append("（已暂停）")
-        }
-        val total = BackgroundDownloader.total.get()
-        if (total > 0) {
-            sb.append(
-                "\n后台补齐：${BackgroundDownloader.done.get()}/$total" +
-                    "（失败 ${BackgroundDownloader.failed.get()}，" +
-                    "服务器已删除跳过 ${BackgroundDownloader.skippedDead.get()}）"
-            )
-            val current = BackgroundDownloader.currentFile
-            if (current.isNotEmpty() && !BackgroundDownloader.finished) {
-                sb.append("\n正在下载：$current")
-            }
-        }
-        sb.append("\n\n首次进入会预下载启动包+主城常用包；其余功能模块在后台自动补齐，缓存保留在手机本地，覆盖更新不清。")
+        sb.append("\n状态：已停用（v10 网络直下版）")
+        sb.append(
+            "\n\n本版资源每次都从官站直接下载，不再读本地缓存，" +
+                "预下载和后台补齐已停用。本地缓存保留不清，" +
+                "覆盖更新也不清，日后恢复缓存版可直接用。"
+        )
         return sb.toString()
     }
 
@@ -441,7 +426,7 @@ class PlayerActivity : GameActivity() {
         AlertDialog.Builder(this)
             .setTitle("重连/重启播放器")
             .setMessage(
-                "游戏卡住不动（比如加载条长时间 0%）时用这个：重启播放器重新连接，资源缓存和存档都保留，不用重新下载。"
+                "游戏卡住不动（比如加载条长时间 0%）时用这个：重启播放器重新连接，存档和本地缓存都保留（本版资源从官站直下，重启后会重新下载）。"
             )
             .setPositiveButton("重启") { _, _ -> restartPlayer() }
             .setNegativeButton("取消", null)
